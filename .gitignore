@@ -1,0 +1,53 @@
+# 构建产物
+/build/
+/build-*/
+*.o
+*.obj
+*.a
+*.exe
+*.dll
+*.so
+*.dylib
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+build.ninja
+.ninja_deps
+.ninja_log
+compile_commands.json
+build-config.txt
+
+# 运行时数据 —— 绝不入库
+# audit/ 是哈希链审计日志，keys/ 是签名私钥，results/ 是真实评估产出。
+# 这三样一旦进了公开仓库，等于把一次真实评估的全过程公开了。
+/audit/
+/keys/
+/results/
+/logs/
+/config/*.json
+!config/*.example.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# 编辑器与系统
+.vscode/
+.idea/
+*.swp
+*~
+Thumbs.db
+desktop.ini
+
+# 工具目录 —— 第三方二进制不随源码分发
+/tools/
+
+# 临时文件
+*.log
+*.tmp
+*.bak
+*.new

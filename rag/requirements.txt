@@ -1,0 +1,11 @@
+langchain-core>=0.3
+langchain-text-splitters>=0.3
+langchain-community>=0.3
+rank-bm25>=0.2
+fastapi>=0.110
+uvicorn>=0.27
+
+# 可选：向量检索后端
+# chromadb>=0.4
+# 可选：用 OpenAI 兼容接口做 embedding
+# openai>=1.0

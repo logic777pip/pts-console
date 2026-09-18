@@ -1,0 +1,209 @@
+{
+  "version": "1.0",
+  "name": "示例：订单与退款流程",
+  "description": "用来说明推演引擎能产出什么。这是一条虚构的业务流程，不是任何真实系统的描述。把它当作模板：换成你自己的流程，把 auth_check 与步态属性按实际情况标注出来。",
+  "engagement_id": "demo",
+  "nodes": [
+    {
+      "id": "entry",
+      "label": "用户发起",
+      "kind": "entry",
+      "description": "普通用户登录后的入口",
+      "actor_role": "普通用户",
+      "required_trust": 1,
+      "data_touched": []
+    },
+    {
+      "id": "browse",
+      "label": "浏览商品",
+      "kind": "action",
+      "actor_role": "普通用户",
+      "required_trust": 1,
+      "data_touched": ["catalog"]
+    },
+    {
+      "id": "create_order",
+      "label": "创建订单",
+      "kind": "action",
+      "actor_role": "普通用户",
+      "required_trust": 1,
+      "data_touched": ["order"]
+    },
+    {
+      "id": "apply_coupon",
+      "label": "使用优惠券",
+      "kind": "action",
+      "actor_role": "普通用户",
+      "required_trust": 1,
+      "data_touched": ["order", "coupon"]
+    },
+    {
+      "id": "pay",
+      "label": "支付订单",
+      "kind": "sink",
+      "description": "关键动作：产生资金变动",
+      "actor_role": "普通用户",
+      "required_trust": 1,
+      "data_touched": ["order", "payment"]
+    },
+    {
+      "id": "cancel",
+      "label": "取消订单",
+      "kind": "action",
+      "actor_role": "普通用户",
+      "required_trust": 1,
+      "data_touched": ["order"]
+    },
+    {
+      "id": "refund",
+      "label": "申请退款",
+      "kind": "action",
+      "actor_role": "普通用户",
+      "required_trust": 1,
+      "data_touched": ["order", "refund"]
+    },
+    {
+      "id": "boundary_ops",
+      "label": "用户域 → 运营域",
+      "kind": "boundary",
+      "description": "跨域边界：用户侧服务调用运营侧服务",
+      "required_trust": 0,
+      "data_touched": []
+    },
+    {
+      "id": "approve",
+      "label": "客服审批退款",
+      "kind": "action",
+      "actor_role": "客服",
+      "required_trust": 3,
+      "data_touched": ["refund"]
+    },
+    {
+      "id": "export",
+      "label": "导出对账报表",
+      "kind": "sink",
+      "description": "关键动作：批量导出资金数据",
+      "actor_role": "客服",
+      "required_trust": 3,
+      "data_touched": ["report", "payment"]
+    }
+  ],
+  "edges": [
+    {
+      "id": "e_entry_browse",
+      "from": "entry",
+      "to": "browse",
+      "label": "进入商城",
+      "auth_check": "weak",
+      "detection_points": ["登录审计日志"]
+    },
+    {
+      "id": "e_browse_create",
+      "from": "browse",
+      "to": "create_order",
+      "label": "下单",
+      "auth_check": "weak",
+      "detection_points": ["订单创建审计"]
+    },
+    {
+      "id": "e_create_coupon",
+      "from": "create_order",
+      "to": "apply_coupon",
+      "label": "选择优惠券",
+      "auth_check": "weak",
+      "preconditions": ["优惠券未使用且属于当前用户"],
+      "detection_points": [],
+      "repeatable": true
+    },
+    {
+      "id": "e_coupon_pay",
+      "from": "apply_coupon",
+      "to": "pay",
+      "label": "支付",
+      "auth_check": "weak",
+      "detection_points": ["支付流水"],
+      "async": true
+    },
+    {
+      "id": "e_pay_cancel",
+      "from": "pay",
+      "to": "cancel",
+      "label": "支付后取消",
+      "auth_check": "weak",
+      "detection_points": ["订单状态变更日志"],
+      "reversible": true
+    },
+    {
+      "id": "e_cancel_coupon",
+      "from": "cancel",
+      "to": "apply_coupon",
+      "label": "取消后重新选券",
+      "condition": "订单处于已取消状态",
+      "auth_check": "none",
+      "preconditions": ["取消时未回收已使用的优惠券"],
+      "detection_points": []
+    },
+    {
+      "id": "e_pay_refund",
+      "from": "pay",
+      "to": "refund",
+      "label": "申请退款",
+      "auth_check": "weak",
+      "preconditions": ["订单已支付且未超过可退期限"],
+      "detection_points": [],
+      "repeatable": true
+    },
+    {
+      "id": "e_refund_boundary",
+      "from": "refund",
+      "to": "boundary_ops",
+      "label": "提交到运营侧",
+      "auth_check": "unknown",
+      "detection_points": []
+    },
+    {
+      "id": "e_refund_approve",
+      "from": "refund",
+      "to": "approve",
+      "label": "转客服审批",
+      "auth_check": "weak",
+      "detection_points": ["审批操作审计"]
+    },
+    {
+      "id": "e_approve_boundary",
+      "from": "approve",
+      "to": "boundary_ops",
+      "label": "审批通过后回传",
+      "auth_check": "strong",
+      "detection_points": ["跨域调用审计"]
+    },
+    {
+      "id": "e_boundary_export",
+      "from": "boundary_ops",
+      "to": "export",
+      "label": "导出报表",
+      "auth_check": "unknown",
+      "detection_points": []
+    }
+  ],
+  "invariants": [
+    {
+      "id": "INV-1",
+      "statement": "订单支付后金额不可被修改",
+      "related_nodes": ["apply_coupon", "pay", "cancel"],
+      "related_data": ["order"]
+    },
+    {
+      "id": "INV-2",
+      "statement": "同一订单的退款总额不得超过实付金额",
+      "related_nodes": ["pay", "refund", "approve"],
+      "related_data": ["refund", "payment"]
+    },
+    {
+      "id": "INV-3",
+      "statement": "用户只能操作自己名下的订单",
+      "related_nodes": ["create_order", "pay", "cancel", "refund"],
+      "related_data": ["order"]
+    }
+  ]
+}

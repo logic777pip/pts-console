@@ -1,0 +1,19 @@
+{
+  "id": "mytool",
+  "display_name": "自定义工具示例",
+  "description": "演示用 tool.json 声明一个未在内置知识库中的工具",
+  "category": "自定义",
+  "action_class": "audit_static",
+  "needs_target": false,
+  "version_args": ["--version"],
+  "examples": ["mytool --scan <path>"],
+  "params": [
+    {
+      "name": "path",
+      "flag": "",
+      "description": "待审计的路径",
+      "default": ".",
+      "required": true
+    }
+  ]
+}
