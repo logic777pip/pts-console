@@ -2,9 +2,13 @@
 
 #include "agent/LlmClient.h"
 #include "agent/SkillLibrary.h"
+#include "core/AppPaths.h"
 #include "tools/ProcessRunner.h"
 #include "tools/ToolRegistry.h"
 
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -245,11 +249,36 @@ void Agent::onLlmReply(const QString& content)
         return;
     }
 
+    // 工作区写入。与进程执行分开处理 —— 理由见 ActionProposal 里的注释。
+    const QJsonObject w = obj.value(QStringLiteral("write")).toObject();
+    if (!w.isEmpty()) {
+        ActionProposal p;
+        p.from = m_role;
+        p.taskId = m_task.id;
+        p.thought = obj.value(QStringLiteral("thought")).toString();
+        p.writePath = w.value(QStringLiteral("path")).toString().trimmed();
+        p.writeContent = w.value(QStringLiteral("content")).toString();
+        p.rationale = w.value(QStringLiteral("purpose")).toString();
+        if (p.rationale.isEmpty())
+            p.rationale = w.value(QStringLiteral("rationale")).toString();
+
+        if (p.writePath.isEmpty()) {
+            observe(QStringLiteral("write 里没有 path。路径要写成相对 workspace/ 的相对路径，"
+                                   "例如 scripts/parse_findings.py。"));
+            think();
+            return;
+        }
+        writeToWorkspace(p);
+        return;
+    }
+
     const QJsonObject a = obj.value(QStringLiteral("action")).toObject();
     const QString cmd = a.value(QStringLiteral("command")).toString().trimmed();
     if (cmd.isEmpty()) {
-        observe(QStringLiteral("JSON 里没有 action.command。要么给出一条命令，"
-                               "要么用 finish 结束任务。"));
+        observe(QStringLiteral("JSON 里既没有 action.command 也没有 write。三种选择：\n"
+                               "  执行命令：{\"action\":{\"command\":\"...\"}}\n"
+                               "  写文件：  {\"write\":{\"path\":\"...\",\"content\":\"...\"}}\n"
+                               "  结束任务：{\"finish\":{\"conclusion\":\"...\"}}"));
         think();
         return;
     }
@@ -313,6 +342,7 @@ void Agent::submitProposal(const ActionProposal& p)
     if (d.kind == Decision::NeedsApproval) {
         m_pendingId = d.pendingId;
         m_pendingCommand = p.command;
+        m_pendingProposal = p;
         emitEvent(QStringLiteral("decision"),
                   QStringLiteral("需人工确认：%1").arg(d.reason), d.rule);
         emit approvalNeeded(d.pendingId, p.command, p.rationale, p.expected);
@@ -332,7 +362,9 @@ void Agent::resolveApproval(const QString& pendingId, bool approved,
 
     m_pendingId.clear();
     const QString cmd = m_pendingCommand;
+    const ActionProposal proposal = m_pendingProposal;
     m_pendingCommand.clear();
+    m_pendingProposal = ActionProposal{};
 
     if (!approved) {
         emitEvent(QStringLiteral("decision"), QStringLiteral("操作员拒绝了该动作"));
@@ -355,7 +387,96 @@ void Agent::resolveApproval(const QString& pendingId, bool approved,
     emitEvent(QStringLiteral("decision"),
               QStringLiteral("操作员 %1 批准，令牌 %2")
                   .arg(operatorId, d.token.id.left(8)));
+
+    // 按存档的提议决定走哪个分支。用字符串前缀去猜是错的做法 ——
+    // 猜错的后果是拿一条文件路径去当命令行执行。
+    if (proposal.isWrite()) {
+        performWrite(d.token, proposal);
+        return;
+    }
     launch(d.token, m_parser.parse(cmd));
+}
+
+// ------------------------------------------------------------------ 工作区写入
+
+void Agent::writeToWorkspace(const ActionProposal& p)
+{
+    emitEvent(QStringLiteral("proposal"),
+              QStringLiteral("写入工作区：%1（%2 字节）")
+                  .arg(p.writePath).arg(p.writeContent.size()),
+              p.rationale.isEmpty() ? QString() : QStringLiteral("用途：%1").arg(p.rationale));
+
+    ActionRequest req;
+    req.action = ActionClass::WorkspaceWrite;
+    req.tool = QStringLiteral("workspace_write");
+    // 这里不需要过 scope 的 targetAllowed() —— 工作区路径不是委托资产。
+    // 见 Scope.cpp 里 actionNeedsScopeGrant() 的说明。
+    req.target = p.writePath;
+    req.targets = QStringList{ p.writePath };
+
+    const Decision d = m_kernel->request(req);
+    if (d.kind == Decision::Deny) {
+        emitEvent(QStringLiteral("decision"),
+                  QStringLiteral("内核拒绝了这次写入：%1").arg(d.reason), d.rule);
+        observe(QStringLiteral("内核拒绝了这次写入：%1。\n"
+                               "改一个路径或换个做法，不要原样重试。").arg(d.reason));
+        think();
+        return;
+    }
+    if (d.kind == Decision::NeedsApproval) {
+        // 目前只读档不会走到这里，但留着：万一将来把工作区写入调成敏感档，
+        // 这条路径应当自动生效，而不是静默变成一个绕过点。
+        m_pendingId = d.pendingId;
+        m_pendingProposal = p;
+        m_pendingCommand.clear();
+        emitEvent(QStringLiteral("decision"),
+                  QStringLiteral("写入需人工确认：%1").arg(d.reason), d.rule);
+        emit approvalNeeded(d.pendingId,
+                            QStringLiteral("写文件 %1").arg(p.writePath),
+                            p.rationale, QString());
+        return;
+    }
+
+    performWrite(d.token, p);
+}
+
+void Agent::performWrite(const AuthorizationToken& token, const ActionProposal& p)
+{
+    // 真正的把关点。档位拦不住路径 —— 只有这个函数能拦。
+    const QString abs = AppPaths::resolveInWorkspace(p.writePath);
+    if (abs.isEmpty()) {
+        emitEvent(QStringLiteral("blocked"),
+                  QStringLiteral("路径越界，已拒绝：%1").arg(p.writePath));
+        observe(QStringLiteral("路径 %1 不合法或越出了工作区，已拒绝。\n"
+                               "只能写相对 workspace/ 的路径，不能用绝对路径、不能带 ..")
+                    .arg(p.writePath));
+        m_kernel->complete(token.id, false, QStringLiteral("路径越界"));
+        think();
+        return;
+    }
+
+    QFile f(abs);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        observe(QStringLiteral("写入失败：%1").arg(f.errorString()));
+        m_kernel->complete(token.id, false, f.errorString());
+        think();
+        return;
+    }
+    const QByteArray bytes = p.writeContent.toUtf8();
+    const qint64 written = f.write(bytes);
+    f.close();
+
+    m_kernel->complete(token.id, written == bytes.size(),
+                       QStringLiteral("写入 %1").arg(p.writePath));
+
+    emitEvent(QStringLiteral("observation"),
+              QStringLiteral("已写入 %1").arg(p.writePath));
+    observe(QStringLiteral("已写入工作区：%1（%2 字节）。\n\n"
+                           "注意：它**不会自动执行**。要跑它需要先把它登记成工具"
+                           "并归类 —— 在那之前它只是一个文件。\n"
+                           "如果这是本次任务的产出，可以用 finish 结束了。")
+                .arg(p.writePath).arg(written));
+    think();
 }
 
 // ------------------------------------------------------------------ 执行
@@ -518,6 +639,13 @@ QString Agent::buildSystemPrompt() const
         "\"action\":{\"command\":\"完整命令行\","
         "\"rationale\":\"为什么做这个，要具体到机制\","
         "\"expected\":\"预期观察到什么；什么结果会推翻这个判断\"}}\n\n"
+        "要在工作区里创建一个文件（写分析脚本、汇总结果等）：\n"
+        "{\"thought\":\"...\","
+        "\"write\":{\"path\":\"相对 workspace/ 的路径\","
+        "\"content\":\"文件内容\","
+        "\"purpose\":\"这个文件解决什么\"}}\n"
+        "path 只能是相对路径，不能用绝对路径、不能带 ..（会被内核拒）。\n"
+        "你写的文件**不会自动执行** —— 要跑它得由人先把它登记成工具。\n\n"
         "要结束任务：\n"
         "{\"thought\":\"...\",\"finish\":{\"conclusion\":\"结论\"}}\n\n"
         "硬性要求：\n"

@@ -32,11 +32,17 @@ const ActionInfo kActions[] = {
     { ActionClass::AuditDependency,    "audit_dependency",    ActionTier::ReadOnly  },
     { ActionClass::AuditConfig,        "audit_config",        ActionTier::ReadOnly  },
     { ActionClass::AuditCloudPosture,  "audit_cloud_posture", ActionTier::ReadOnly  },
+    { ActionClass::WorkspaceWrite,     "workspace_write",     ActionTier::ReadOnly  },
 
     { ActionClass::ActiveScan,         "active_scan",         ActionTier::Active    },
     { ActionClass::ServiceFingerprint, "service_fingerprint", ActionTier::Active    },
     { ActionClass::ContentDiscovery,   "content_discovery",   ActionTier::Active    },
     { ActionClass::AuthTesting,        "auth_testing",        ActionTier::Active    },
+
+    // 探测未归类工具要执行一个我们还没说清它能干什么的二进制，
+    // 所以即使只是 `--help` 也归敏感档：执行未知程序的权限决定，
+    // 不应该因为"只是看一眼帮助"而被降级成自动放行。
+    { ActionClass::ToolProbe,          "tool_probe",          ActionTier::Sensitive },
 
     { ActionClass::ExploitVerification,"exploit_verification",ActionTier::Sensitive },
     { ActionClass::CredentialUse,      "credential_use",      ActionTier::Sensitive },
@@ -95,6 +101,17 @@ bool actionNeedsScopeGrant(ActionClass a)
     case ActionClass::AuditStatic:
     case ActionClass::AuditDependency:
     case ActionClass::AuditConfig:
+
+    // 这两个的"目标"是本机上的东西，不是委托资产：
+    //   WorkspaceWrite 写的是沙箱里的路径
+    //   ToolProbe     探测的是 tools/ 里的二进制
+    // 拿它们去过 targetAllowed() 永远会失败，因为工作区路径和本地工具
+    // 本来就不在 scope 的目标清单里。
+    //
+    // 注意这不等于放宽：WorkspaceWrite 的把关点是 AppPaths::resolveInWorkspace()
+    // 的路径检查，ToolProbe 仍然要过敏感档与逐条人工确认。
+    case ActionClass::WorkspaceWrite:
+    case ActionClass::ToolProbe:
         return false;
     default:
         return true;

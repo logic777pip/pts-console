@@ -171,7 +171,7 @@ void MainWindow::buildUi()
     tabs->addTab(m_osint, QStringLiteral("OSINT 情报"));
 
     // ---- 工具页签
-    m_tools = new ToolPanel(&m_kernel, &m_registry, tabs);
+    m_tools = new ToolPanel(&m_kernel, &m_registry, m_llm, tabs);
     tabs->addTab(m_tools, QStringLiteral("工具"));
 
     // 工具登记表变化（重新扫描、MCP 工具接入）时自动刷新列表
@@ -207,7 +207,8 @@ void MainWindow::buildUi()
     auto* pendingLayout = new QVBoxLayout(pendingPage);
 
     auto* warn = new QLabel(QStringLiteral(
-        "敏感动作必须逐条人工确认。确认当次有效，不可复用、不可批量。"));
+        "敏感动作必须逐条人工确认。确认当次有效，各自签发一次性令牌，不可复用。\n"
+        "可以多选批量批准，但前提是你真的逐条看过了 —— 每条仍会单独校验。"));
     warn->setWordWrap(true);
     warn->setStyleSheet(QStringLiteral("color:#c08030; padding:4px;"));
     pendingLayout->addWidget(warn);
@@ -218,6 +219,9 @@ void MainWindow::buildUi()
         QStringLiteral("目标"), QStringLiteral("工具"), QStringLiteral("请求时间") });
     m_pendingTable->horizontalHeader()->setStretchLastSection(true);
     m_pendingTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    // 多选。注意这**不是**在放宽判定 —— 每条仍然走完整的 approve()，
+    // 各自重新校验 scope、各自签发一次性令牌。省掉的只是点击次数。
+    m_pendingTable->setSelectionMode(QAbstractItemView::ExtendedSelection);
     m_pendingTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     pendingLayout->addWidget(m_pendingTable, 1);
 
@@ -231,39 +235,75 @@ void MainWindow::buildUi()
     pendingLayout->addWidget(buttonRow);
 
     connect(approveButton, &QPushButton::clicked, this, [this] {
-        const int row = m_pendingTable->currentRow();
-        if (row < 0)
+        const QModelIndexList rows = m_pendingTable->selectionModel()->selectedRows();
+        if (rows.isEmpty())
             return;
-        const QString id = m_pendingTable->item(row, 0)->data(Qt::UserRole).toString();
+
+        // 把每一条都列出来。批量确认的前提是操作员确实看过每一条 ——
+        // 只给一个数字就让人点"确定"，那不叫审阅，叫盖章。
+        QStringList ids;
+        QStringList lines;
+        for (const QModelIndex& idx : rows) {
+            const int r = idx.row();
+            ids.append(m_pendingTable->item(r, 0)->data(Qt::UserRole).toString());
+            lines << QStringLiteral("· %1  目标 %2  工具 %3")
+                         .arg(m_pendingTable->item(r, 1)->text(),
+                              m_pendingTable->item(r, 2)->text(),
+                              m_pendingTable->item(r, 3)->text());
+        }
 
         const auto answer = QMessageBox::question(
             this, QStringLiteral("二次确认"),
-            QStringLiteral("确认批准该敏感动作？\n\n"
-                           "动作：%1\n目标：%2\n工具：%3\n\n"
-                           "批准仅对本次有效。")
-                .arg(m_pendingTable->item(row, 1)->text(),
-                     m_pendingTable->item(row, 2)->text(),
-                     m_pendingTable->item(row, 3)->text()),
+            QStringLiteral("确认批准以下 %1 条敏感动作？\n\n%2\n\n"
+                           "每条仍各自签发一个一次性令牌，互不复用；\n"
+                           "批准瞬间会重新校验 scope，已过期或已越界的会被拒。")
+                .arg(ids.size()).arg(lines.join(QLatin1Char('\n'))),
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
 
         if (answer != QMessageBox::Yes)
             return;
 
-        const Decision d = m_kernel.approve(id, qEnvironmentVariable("USERNAME", "operator"));
-        if (d.kind == Decision::Allow)
-            m_osint->appendLine(QStringLiteral("[内核] 已批准并签发令牌 %1").arg(shortId(d.token.id)));
-        else
-            m_osint->appendLine(QStringLiteral("[内核] 批准失败：%1").arg(d.reason));
+        const QString actor = qEnvironmentVariable("USERNAME", QStringLiteral("operator"));
+        const QList<Decision> results = m_kernel.approveMany(ids, actor);
+
+        int ok = 0;
+        QStringList problems;
+        for (const Decision& d : results) {
+            if (d.kind == Decision::Allow) {
+                ++ok;
+            } else if (!d.reason.isEmpty()) {
+                problems << d.reason;
+            }
+        }
+
+        m_osint->appendLine(QStringLiteral("[内核] 批量批准：成功 %1 / 共 %2")
+                                .arg(ok).arg(ids.size()));
+
+        // 失败不能静默。多数情况是请求在确认期间超时了，但也可能是 scope
+        // 在这几秒里变了 —— 两种都没理由瞒着操作员。
+        if (!problems.isEmpty()) {
+            QMessageBox::warning(this, QStringLiteral("部分未通过"),
+                QStringLiteral("有 %1 条未能批准，原因各异：\n\n%2")
+                    .arg(problems.size())
+                    .arg(problems.join(QLatin1Char('\n'))));
+        }
         refreshState();
     });
 
     connect(rejectButton, &QPushButton::clicked, this, [this] {
-        const int row = m_pendingTable->currentRow();
-        if (row < 0)
+        const QModelIndexList rows = m_pendingTable->selectionModel()->selectedRows();
+        if (rows.isEmpty())
             return;
-        const QString id = m_pendingTable->item(row, 0)->data(Qt::UserRole).toString();
-        m_kernel.reject(id, qEnvironmentVariable("USERNAME", "operator"),
-                        QStringLiteral("操作员在界面拒绝"));
+
+        QStringList ids;
+        for (const QModelIndex& idx : rows)
+            ids.append(m_pendingTable->item(idx.row(), 0)->data(Qt::UserRole).toString());
+
+        const QString actor = qEnvironmentVariable("USERNAME", QStringLiteral("operator"));
+        for (const QString& id : ids) {
+            m_kernel.reject(id, actor, QStringLiteral("操作员在界面拒绝"));
+        }
+        m_osint->appendLine(QStringLiteral("[内核] 已拒绝 %1 条").arg(ids.size()));
         refreshState();
     });
 

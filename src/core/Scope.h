@@ -23,6 +23,13 @@ enum class ActionClass {
     AuditConfig,        // 配置与 IaC 模板审计
     AuditCloudPosture,  // 云账号姿态只读审计（不改动资源）
 
+    // 沙箱内写入。
+    //
+    // 它属于只读档但确实是个副作用 —— 之所以敢放进只读档，是因为
+    // 写入目标被路径检查硬限在 workspace/ 里，碰不到任何外部东西。
+    // 真正把住关的是那个路径检查，不是档位。
+    WorkspaceWrite,
+
     // 主动：向目标发包
     ActiveScan,
     ServiceFingerprint,
@@ -34,6 +41,13 @@ enum class ActionClass {
     CredentialUse,
     WriteAction,
     CloudMutation,
+
+    // 对**未归类**的工具做只读探测（--help / --version）。
+    //
+    // 归为敏感档而不是只读档：即使只是 `--help`，它也是在执行一个
+    // 我们还没说清能干什么的二进制。执行未知程序的权限决定，
+    // 不应该因为"只是看一眼帮助"而被降级成自动放行。
+    ToolProbe,
 
     // 硬性禁止：scope 无法放开
     DenialOfService,

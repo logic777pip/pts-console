@@ -93,6 +93,22 @@ public:
     Decision approve(const QString& pendingId, const QString& operatorId);
     bool reject(const QString& pendingId, const QString& operatorId, const QString& note);
 
+    // 批量批准。仅用于**已经过操作员逐条审阅**的待批准项。
+    //
+    // 实现上就是循环调 approve() —— 每一条仍然重新校验 scope、各自的
+    // 指纹、各自的一次性令牌。这里省的只是点击次数，不是任何一项判定。
+    //
+    // 所以它**不能**被用来实现"记住这个模式、以后同类自动放行"：
+    // 那件事应该由 scope 里的 autonomy 配置在签发时决定，而不是运行时累积。
+    QList<Decision> approveMany(const QStringList& pendingIds, const QString& operatorId);
+
+    // 记录一条由**内核之外**产生的执行。目前只有原始终端用它。
+    //
+    // 这条路径的语义是："这件事发生了，但范围校验与令牌机制都没管它"。
+    // 所以显式记成 raw_shell，而不是混进正常的 allow 记录 ——
+    // 事后审计时，"哪些动作受内核管辖、哪些不受"必须一眼能分清。
+    void auditExternal(const QString& command, const QString& note);
+
     // 执行前二次校验：目标解析出的**每一个**地址都必须在范围内。
     // 这是防 DNS 重绑定 / 重定向逃逸的关键一环。
     Decision validateExecution(const AuthorizationToken& token,

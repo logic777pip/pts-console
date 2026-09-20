@@ -60,6 +60,17 @@ private:
     void onLlmReply(const QString& content);
     void onLlmError(const QString& error);
     void submitProposal(const ActionProposal& p);
+
+    // 在工作区里创建一个文件。
+    //
+    // 它不是执行：文件写完之后不会被自动跑起来。要运行它，得先把它
+    // 登记成工具并归类 —— 那时它才进得了内核的裁决范围。
+    void writeToWorkspace(const ActionProposal& p);
+
+    // 拿到令牌之后真正落盘。与 writeToWorkspace 拆开，是因为写入也可能
+    // 走到"需人工确认"分支 —— 那次批准回来时要能接着往下走，
+    // 而不是把 `write:xxx` 当成命令行再解析一遍。
+    void performWrite(const AuthorizationToken& token, const ActionProposal& p);
     void launch(const AuthorizationToken& token, const ParsedCommand& pc);
     void onRunnerOutput(const QString& text, bool isStderr);
     void onRunnerDone(int exitCode, const QString& error);
@@ -88,6 +99,10 @@ private:
 
     QString m_pendingId;
     QString m_pendingCommand;
+
+    // 等人工确认的那条提议原文。批准后按它决定走哪个分支 ——
+    // 只看 m_pendingCommand 的字符串前缀去猜分支是不可靠的。
+    ActionProposal m_pendingProposal;
 
     QString m_output;
     QString m_lastCommand;

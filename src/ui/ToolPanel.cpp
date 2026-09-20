@@ -1,12 +1,23 @@
 #include "ui/ToolPanel.h"
 
+#include "agent/AgentTypes.h"
+#include "agent/LlmClient.h"
 #include "core/Kernel.h"
 #include "tools/ProcessRunner.h"
 
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QFont>
+#include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QMessageBox>
 #include <QPushButton>
@@ -43,10 +54,12 @@ QColor tierColor(ActionClass a)
 
 } // namespace
 
-ToolPanel::ToolPanel(Kernel* kernel, ToolRegistry* registry, QWidget* parent)
+ToolPanel::ToolPanel(Kernel* kernel, ToolRegistry* registry, LlmClient* llm,
+                     QWidget* parent)
     : QWidget(parent)
     , m_kernel(kernel)
     , m_registry(registry)
+    , m_llm(llm)
     , m_probeRunner(new ProcessRunner(kernel, this))
 {
     auto* layout = new QVBoxLayout(this);
@@ -72,6 +85,15 @@ ToolPanel::ToolPanel(Kernel* kernel, ToolRegistry* registry, QWidget* parent)
     m_manifestButton->setEnabled(false);
     m_manifestButton->setToolTip(QStringLiteral("为选中的未声明工具生成清单模板"));
     bar->addWidget(m_manifestButton);
+
+    m_classifyButton = new QPushButton(QStringLiteral("AI 归类…"), this);
+    m_classifyButton->setEnabled(false);
+    m_classifyButton->setToolTip(QStringLiteral(
+        "读取该工具的 --help 输出，让模型提议一个动作类别，\n"
+        "由你确认或修改后写入 tool.json。\n\n"
+        "模型只提议，不自行写盘 —— 动作类别决定了工具能碰什么，\n"
+        "而硬性禁止表检查的正是声明的类别。"));
+    bar->addWidget(m_classifyButton);
 
     m_sendButton = new QPushButton(QStringLiteral("填入控制台"), this);
     m_sendButton->setEnabled(false);
@@ -107,6 +129,7 @@ ToolPanel::ToolPanel(Kernel* kernel, ToolRegistry* registry, QWidget* parent)
     connect(rescanButton, &QPushButton::clicked, this, &ToolPanel::onRescan);
     connect(m_probeButton, &QPushButton::clicked, this, &ToolPanel::onProbeVersion);
     connect(m_manifestButton, &QPushButton::clicked, this, &ToolPanel::onMakeManifest);
+    connect(m_classifyButton, &QPushButton::clicked, this, &ToolPanel::onClassify);
     connect(m_sendButton, &QPushButton::clicked, this, &ToolPanel::onSendToConsole);
     connect(m_tree, &QTreeWidget::itemSelectionChanged, this, &ToolPanel::onSelectionChanged);
     connect(m_tree, &QTreeWidget::itemDoubleClicked,
@@ -115,6 +138,14 @@ ToolPanel::ToolPanel(Kernel* kernel, ToolRegistry* registry, QWidget* parent)
     // 版本探测结果
     connect(m_probeRunner, &ProcessRunner::output, this,
             [this](const QString& text, bool) {
+        // 归类流程要的是完整帮助输出，不是首行版本号。
+        // 两条流程的输出处理差别很大，所以在这里就分开。
+        if (!m_classifyId.isEmpty()) {
+            m_classifyHelp += text;
+            if (m_classifyHelp.size() > 20000)
+                m_classifyHelp = m_classifyHelp.left(20000);
+            return;
+        }
         if (m_probingId.isEmpty())
             return;
         // 取第一行非空输出作为版本号
@@ -128,11 +159,19 @@ ToolPanel::ToolPanel(Kernel* kernel, ToolRegistry* registry, QWidget* parent)
     });
     connect(m_probeRunner, &ProcessRunner::blocked, this,
             [this](const QString& rule, const QString& reason) {
-        setStatus(QStringLiteral("版本探测被内核拒绝：%1（规则 %2）").arg(reason, rule), true);
+        setStatus(QStringLiteral("探测被内核拒绝：%1（规则 %2）").arg(reason, rule), true);
         m_probingId.clear();
+        m_classifyId.clear();
     });
     connect(m_probeRunner, &ProcessRunner::done, this,
             [this](int, const QString&) {
+        if (!m_classifyId.isEmpty()) {
+            // 不清 m_classifyId —— 后面的确认与写盘还要靠它查工具。
+            const QString help = m_classifyHelp;
+            m_classifyHelp.clear();
+            requestClassification(help);
+            return;
+        }
         if (!m_probingId.isEmpty()) {
             const QString id = m_probingId;
             m_probingId.clear();
@@ -222,6 +261,8 @@ void ToolPanel::onSelectionChanged()
     m_probeButton->setEnabled(d && !d->path.isEmpty() && !d->versionArgs.isEmpty()
                               && !m_probeRunner->isRunning());
     m_manifestButton->setEnabled(d && !d->declared());
+    m_classifyButton->setEnabled(d && !d->declared() && !d->path.isEmpty()
+                                 && !m_probeRunner->isRunning());
     m_sendButton->setEnabled(d && d->declared() && !d->path.isEmpty());
 
     if (!d) {
@@ -251,7 +292,8 @@ void ToolPanel::onSelectionChanged()
         }
     } else {
         t += QStringLiteral("!! 未声明动作类别 —— 在内核里会被直接拒绝，不可执行。\n");
-        t += QStringLiteral("   点「生成 tool.json」在工具目录下创建清单模板，填好后重新扫描。\n");
+        t += QStringLiteral("   点「AI 归类…」读它的帮助输出让模型提议一个类别，或点\n"
+                           "   「生成 tool.json」自己填。两个路径都需要你确认后才生效。\n");
     }
 
     if (!d->examples.isEmpty()) {
@@ -338,6 +380,294 @@ void ToolPanel::onMakeManifest()
                        "注意：模板里默认给的是 audit_static（本地只读），"
                        "只是为了不让它一上来就拿到主动权限。改成别的类别前请确认这个工具实际会做什么。")
             .arg(QDir::toNativeSeparators(path)));
+}
+
+QStringList ToolPanel::selectableClasses()
+{
+    // 刻意不包含硬性禁止类：把它们列出来只会让人以为"可以选"，
+    // 而那几个类别在 actionTier() 里是写死的，选了也不会生效。
+    return {
+        QStringLiteral("osint_lookup"), QStringLiteral("passive_recon"),
+        QStringLiteral("audit_static"), QStringLiteral("audit_dependency"),
+        QStringLiteral("audit_config"), QStringLiteral("audit_cloud_posture"),
+        QStringLiteral("active_scan"), QStringLiteral("service_fingerprint"),
+        QStringLiteral("content_discovery"), QStringLiteral("auth_testing"),
+        QStringLiteral("exploit_verification"), QStringLiteral("credential_use"),
+        QStringLiteral("write_action"), QStringLiteral("cloud_mutation"),
+    };
+}
+
+void ToolPanel::onClassify()
+{
+    const ToolDescriptor* d = selectedTool();
+    if (!d || d->declared() || d->path.isEmpty())
+        return;
+
+    if (!m_llm || !m_llm->configured()) {
+        QMessageBox::information(this, QStringLiteral("模型未配置"),
+            QStringLiteral("AI 归类需要一个模型。请先在「设置 → 模型」里配置，"
+                           "或改用「生成 tool.json」手工填写。"));
+        return;
+    }
+    QString why;
+    if (!m_llm->endpointAllowed(&why)) {
+        QMessageBox::warning(this, QStringLiteral("端点未授权"), why);
+        return;
+    }
+
+    if (m_probeRunner->isRunning()) {
+        setStatus(QStringLiteral("已有探测在进行中"), true);
+        return;
+    }
+
+    // 探测要执行一个我们还没说清能干什么的二进制，所以走 ToolProbe（敏感档）。
+    // 即使只是 --help，这也是在执行未知程序 —— 这个权限决定不该被自动放行。
+    ActionRequest req;
+    req.action = ActionClass::ToolProbe;
+    req.tool = d->id;
+    req.target = d->id;
+    req.targets = QStringList{ d->id };
+    req.args = QStringList{ QStringLiteral("--help") };
+
+    Decision dec = m_kernel->request(req);
+
+    if (dec.kind == Decision::NeedsApproval) {
+        const auto answer = QMessageBox::question(
+            this, QStringLiteral("需确认"),
+            QStringLiteral("归类需要先运行该工具读取帮助输出。\n\n"
+                           "工具：%1\n路径：%2\n参数：--help\n\n"
+                           "这是一个尚未归类的二进制。即使只传 --help，它仍会真实执行。\n"
+                           "确认运行？")
+                .arg(d->displayName, QDir::toNativeSeparators(d->path)),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (answer != QMessageBox::Yes) {
+            m_kernel->reject(dec.pendingId,
+                             qEnvironmentVariable("USERNAME", QStringLiteral("operator")),
+                             QStringLiteral("操作员拒绝工具归类探测"));
+            return;
+        }
+        dec = m_kernel->approve(dec.pendingId,
+                                qEnvironmentVariable("USERNAME", QStringLiteral("operator")));
+    }
+
+    if (dec.kind != Decision::Allow) {
+        setStatus(QStringLiteral("探测被内核拒绝：%1").arg(dec.reason), true);
+        return;
+    }
+
+    m_classifyId = d->id;
+    m_classifyHelp.clear();
+    setStatus(QStringLiteral("正在读取 %1 的帮助输出…").arg(d->displayName));
+    m_probeRunner->start(dec.token, d->path, { QStringLiteral("--help") },
+                         /*targets=*/{}, 20000);
+}
+
+void ToolPanel::requestClassification(const QString& helpOutput)
+{
+    const ToolDescriptor* d = m_registry->find(m_classifyId);
+    if (!d) {
+        m_classifyId.clear();
+        setStatus(QStringLiteral("归类中断：工具已不在登记表中"), true);
+        return;
+    }
+
+    QString prompt;
+    prompt += QStringLiteral(
+        "你要给一个**未归类**的安全测试工具确定动作类别。\n\n"
+        "工具信息：\n");
+    prompt += QStringLiteral("- 标识：%1\n- 显示名：%2\n- 路径：%3\n")
+                  .arg(d->id, d->displayName, QDir::toNativeSeparators(d->path));
+    if (!d->description.isEmpty())
+        prompt += QStringLiteral("- 内置说明：%1\n").arg(d->description);
+
+    prompt += QStringLiteral("\n可选的动作类别（必须从这些里选一个）：\n");
+    for (const QString& c : selectableClasses())
+        prompt += QStringLiteral("  %1\n").arg(c);
+
+    prompt += QStringLiteral(
+        "\n判断要求：\n"
+        "1. 只根据帮助输出里**实际出现的功能**判断，不要按工具名猜。\n"
+        "2. 拿不准就选更保守的那一档（越靠后越保守）。\n"
+        "3. reasoning 要引用帮助输出里的具体内容，不要写套话。\n\n"
+        "只输出一个 JSON 对象，不要其他文字：\n"
+        "{\"action_class\":\"...\",\"needs_target\":true,\""
+        "reasoning\":\"为什么是这个类别，引用帮助输出\",\"confidence\":\"low|medium|high\"}\n\n"
+        "===== 帮助输出 =====\n__HELP_OUTPUT__");
+
+    // 用 replace 而不是 arg：上面每一段都各自调用过 arg，编号已经乱了，
+    // 再对拼好的整串调 arg 会填错位置（%1 已经不是你以为的那个）。
+    prompt.replace(QStringLiteral("__HELP_OUTPUT__"),
+                   helpOutput.isEmpty() ? QStringLiteral("（没有输出）")
+                                        : helpOutput.left(6000));
+
+    QVector<agent::ChatMessage> msgs;
+    msgs.append({ QStringLiteral("user"), prompt });
+
+    m_classifyTag = QStringLiteral("classify:%1").arg(m_classifyId);
+
+    auto* conn = new QMetaObject::Connection();
+    *conn = connect(m_llm, &LlmClient::chatFinished, this,
+                    [this, conn](const QString& tag, const QString& content) {
+        if (tag != m_classifyTag)
+            return;
+        disconnect(*conn);
+        delete conn;
+
+        QJsonParseError pe{};
+        const QJsonDocument doc = QJsonDocument::fromJson(content.toUtf8(), &pe);
+        QJsonObject obj = doc.isObject() ? doc.object() : QJsonObject{};
+        if (obj.isEmpty()) {
+            // 模型可能带了围栏或解释文字。退一步从第一个 { 到最后一个 } 再试一次。
+            const int a = content.indexOf(QLatin1Char('{'));
+            const int b = content.lastIndexOf(QLatin1Char('}'));
+            if (a >= 0 && b > a) {
+                const QJsonDocument d2 =
+                    QJsonDocument::fromJson(content.mid(a, b - a + 1).toUtf8());
+                if (d2.isObject())
+                    obj = d2.object();
+            }
+        }
+
+        if (obj.isEmpty()) {
+            setStatus(QStringLiteral("归类失败：模型没有返回可解析的 JSON"), true);
+            m_classifyId.clear();
+            return;
+        }
+
+        applyClassification(obj.value(QStringLiteral("action_class")).toString(),
+                            obj.value(QStringLiteral("reasoning")).toString());
+    });
+
+    connect(m_llm, &LlmClient::chatFailed, this,
+            [this](const QString& tag, const QString& error) {
+        if (tag != m_classifyTag)
+            return;
+        setStatus(QStringLiteral("归类失败：%1").arg(error), true);
+        m_classifyId.clear();
+    });
+
+    setStatus(QStringLiteral("正在让模型判断 %1 的类别…").arg(d->id));
+    m_llm->chat(msgs, m_classifyTag);
+}
+
+void ToolPanel::applyClassification(const QString& actionClass, const QString& reasoning)
+{
+    const ToolDescriptor* d = m_registry->find(m_classifyId);
+    if (!d) {
+        m_classifyId.clear();
+        return;
+    }
+    const ToolDescriptor tool = *d;   // 后面会 refresh()，先拷一份
+    m_classifyId.clear();
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(QStringLiteral("确认工具归类"));
+    dlg.resize(620, 420);
+
+    auto* layout = new QVBoxLayout(&dlg);
+
+    auto* head = new QLabel(QStringLiteral(
+        "模型只负责**提议**。最终生效的类别由你在这里定 —— "
+        "动作类别决定了这个工具能碰什么，而硬性禁止表检查的正是声明的类别。"), &dlg);
+    head->setWordWrap(true);
+    head->setStyleSheet(QStringLiteral("color:#c89040; padding:4px;"));
+    layout->addWidget(head);
+
+    auto* form = new QFormLayout();
+
+    auto* combo = new QComboBox(&dlg);
+    combo->addItems(selectableClasses());
+    const int idx = combo->findText(actionClass.trimmed());
+    if (idx >= 0)
+        combo->setCurrentIndex(idx);
+    else if (!actionClass.isEmpty())
+        combo->setToolTip(QStringLiteral("模型提议的是 %1，不在可选列表里").arg(actionClass));
+    form->addRow(QStringLiteral("动作类别"), combo);
+
+    auto* tierLabelWidget = new QLabel(&dlg);
+    tierLabelWidget->setStyleSheet(QStringLiteral("color:#7a8590;"));
+    form->addRow(QStringLiteral("生效后权限"), tierLabelWidget);
+
+    layout->addLayout(form);
+
+    auto* reason = new QTextEdit(&dlg);
+    reason->setReadOnly(true);
+    reason->setPlainText(reasoning.isEmpty()
+                             ? QStringLiteral("（模型没有给出理由）")
+                             : reasoning);
+    layout->addWidget(new QLabel(QStringLiteral("模型给的理由："), &dlg));
+    layout->addWidget(reason, 1);
+
+    auto updateTier = [tierLabelWidget, combo] {
+        const ActionClass a = actionFromString(combo->currentText());
+        const ActionTier t = actionTier(a);
+        QString text;
+        switch (t) {
+        case ActionTier::ReadOnly:  text = QStringLiteral("只读 —— 可在无 scope 时运行"); break;
+        case ActionTier::Active:    text = QStringLiteral("主动 —— 需 scope 授权后才能用"); break;
+        case ActionTier::Sensitive: text = QStringLiteral("敏感 —— 每次调用都需人工确认"); break;
+        case ActionTier::Forbidden: text = QStringLiteral("硬性禁止"); break;
+        }
+        tierLabelWidget->setText(text);
+    };
+    connect(combo, &QComboBox::currentTextChanged, &dlg, [updateTier](const QString&) { updateTier(); });
+    updateTier();
+
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dlg);
+    layout->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+
+    if (dlg.exec() != QDialog::Accepted) {
+        setStatus(QStringLiteral("已取消归类"));
+        return;
+    }
+
+    const QString chosen = combo->currentText();
+    QString err;
+    if (!writeClassifiedManifest(tool, chosen, reasoning, &err)) {
+        QMessageBox::warning(this, QStringLiteral("写入失败"), err);
+        return;
+    }
+
+    m_registry->discover(m_registry->toolsDir());
+    refresh();
+    setStatus(QStringLiteral("%1 已归类为 %2，重新扫描完成")
+                  .arg(tool.displayName, chosen));
+}
+
+bool ToolPanel::writeClassifiedManifest(const ToolDescriptor& d, const QString& actionClass,
+                                       const QString& reasoning, QString* err)
+{
+    const QString dir = QFileInfo(d.path).absolutePath();
+    const QString path = QDir(dir).filePath(QStringLiteral("tool.json"));
+
+    QJsonObject o;
+    o[QStringLiteral("id")] = d.id;
+    o[QStringLiteral("display_name")] = d.displayName.isEmpty() ? d.id : d.displayName;
+    o[QStringLiteral("description")] = d.description;
+    o[QStringLiteral("category")] = d.category.isEmpty() ? QStringLiteral("自定义") : d.category;
+    o[QStringLiteral("action_class")] = actionClass;
+    o[QStringLiteral("needs_target")] = d.needsTarget;
+    if (!d.versionArgs.isEmpty())
+        o[QStringLiteral("version_args")] = QJsonArray::fromStringList(d.versionArgs);
+    if (!d.examples.isEmpty())
+        o[QStringLiteral("examples")] = QJsonArray::fromStringList(d.examples);
+
+    // 把"谁定的、凭什么定的"写进清单本身。
+    // 以后有人问某个工具为什么能跑，答案在文件里，不依赖于谁记得。
+    o[QStringLiteral("classified_by")] = QStringLiteral("ai-assisted, operator-confirmed");
+    o[QStringLiteral("classification_note")] = reasoning.left(2000);
+
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        if (err)
+            *err = QStringLiteral("无法写入 %1：%2").arg(path, f.errorString());
+        return false;
+    }
+    f.write(QJsonDocument(o).toJson(QJsonDocument::Indented));
+    f.close();
+    return true;
 }
 
 void ToolPanel::onSendToConsole()

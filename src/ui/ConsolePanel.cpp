@@ -1,9 +1,11 @@
 #include "ui/ConsolePanel.h"
 
+#include "core/AppPaths.h"
 #include "tools/ProcessRunner.h"
 #include "tools/ToolRegistry.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QDir>
 #include <QFont>
 #include <QHBoxLayout>
@@ -12,6 +14,7 @@
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QProcess>
 #include <QPushButton>
 #include <QVBoxLayout>
 
@@ -31,11 +34,24 @@ ConsolePanel::ConsolePanel(Kernel* kernel, ToolRegistry* registry, ProcessRunner
     auto* banner = new QLabel(this);
     banner->setWordWrap(true);
     banner->setText(QStringLiteral(
-        "本控制台不是通用 shell。命令会先解析出工具与目标，经授权内核裁决后才执行；"
+        "受管模式：命令会先解析出工具与目标，经授权内核裁决后才执行；"
         "目标必须在签名 scope 内，敏感动作需要当次人工确认。输入 help 查看用法。"));
     banner->setStyleSheet(QStringLiteral(
         "background:#2a2f36; color:#c8b070; padding:6px; border:1px solid #3a4048;"));
     layout->addWidget(banner);
+    m_modeBanner = banner;
+
+    // ---- 模式切换
+    auto* modeRow = new QHBoxLayout();
+    m_rawMode = new QCheckBox(QStringLiteral("原始终端（不受范围约束）"), this);
+    m_rawMode->setToolTip(QStringLiteral(
+        "勾上之后，输入的内容会当成 cmd 命令行直接执行：不解析工具与目标、\n"
+        "不校验授权范围、不需要令牌。\n\n"
+        "这是你自己的终端，不是系统的一部分 —— 在这敲的命令不受 scope 保护，\n"
+        "也无法归属到某个委托。每条命令会以 raw_shell 记进审计链。"));
+    modeRow->addWidget(m_rawMode);
+    modeRow->addStretch();
+    layout->addLayout(modeRow);
 
     m_output = new QPlainTextEdit(this);
     m_output->setReadOnly(true);
@@ -89,6 +105,48 @@ ConsolePanel::ConsolePanel(Kernel* kernel, ToolRegistry* registry, ProcessRunner
     });
 
     append(QStringLiteral("PTS Console 命令控制台已就绪。输入 help 查看用法。\n"));
+
+    // ---- 原始终端进程
+    m_rawProcess = new QProcess(this);
+    m_rawProcess->setWorkingDirectory(AppPaths::appDir());
+
+    connect(m_rawProcess, &QProcess::readyReadStandardOutput, this, [this] {
+        append(QString::fromLocal8Bit(m_rawProcess->readAllStandardOutput()));
+    });
+    connect(m_rawProcess, &QProcess::readyReadStandardError, this, [this] {
+        append(QString::fromLocal8Bit(m_rawProcess->readAllStandardError()), true);
+    });
+    connect(m_rawProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+            this, [this](int code, QProcess::ExitStatus) {
+        append(QStringLiteral("[终端] 退出码 %1\n").arg(code));
+        m_runButton->setEnabled(true);
+        m_stopButton->setEnabled(false);
+        m_input->setFocus();
+    });
+
+    connect(m_rawMode, &QCheckBox::toggled, this, [this](bool on) {
+        if (on) {
+            m_modeBanner->setText(QStringLiteral(
+                "原始终端：命令直接交给 cmd 执行。**不解析工具与目标、不校验授权范围、"
+                "不需要内核令牌。** 这一页不属于受管系统的一部分 —— scope 保护不到这里，"
+                "出了事也无法归属到某个委托。每条命令以 raw_shell 记进审计链。"));
+            m_modeBanner->setStyleSheet(QStringLiteral(
+                "background:#3a2420; color:#e09070; padding:6px; border:1px solid #6a3a30;"));
+            m_input->setPlaceholderText(QStringLiteral("cmd 命令行，例如：dir /b tools"));
+            append(QStringLiteral("\n[终端] 已切到原始终端。此后的命令不受范围约束，\n"
+                                  "       全部以 raw_shell 记入审计链。\n"));
+        } else {
+            m_modeBanner->setText(QStringLiteral(
+                "受管模式：命令会先解析出工具与目标，经授权内核裁决后才执行；"
+                "目标必须在签名 scope 内，敏感动作需要当次人工确认。输入 help 查看用法。"));
+            m_modeBanner->setStyleSheet(QStringLiteral(
+                "background:#2a2f36; color:#c8b070; padding:6px; border:1px solid #3a4048;"));
+            m_input->setPlaceholderText(
+                QStringLiteral("例如：nmap -sV 10.20.30.15    （help 查看内建命令）"));
+            append(QStringLiteral("\n[终端] 已切回受管模式。\n"));
+        }
+        m_input->setFocus();
+    });
 }
 
 // ------------------------------------------------------------------ 输入历史
@@ -141,6 +199,12 @@ void ConsolePanel::append(const QString& text, bool isStderr)
 
 void ConsolePanel::stop()
 {
+    // 两条路径各有各的进程句柄，都要停。少停一个的话，按了"停止"还有东西
+    // 在跑，而界面上完全看不出来 —— 那是最糟的一种状态。
+    if (m_rawProcess && m_rawProcess->state() != QProcess::NotRunning) {
+        append(QStringLiteral("[终端] 正在结束当前命令…\n"), true);
+        m_rawProcess->kill();
+    }
     m_runner->kill();
 }
 
@@ -177,6 +241,14 @@ void ConsolePanel::execute()
     const QString line = m_input->text().trimmed();
     if (line.isEmpty())
         return;
+
+    // 原始终端分流放在**最前面**，先于任何受管模式的判断。
+    // 顺序不能反过来：让受管逻辑先跑一遍再去分支，等于给"两条路径其实
+    // 共用同一套判断"留了口子，而那正是出事的方式。
+    if (m_rawMode->isChecked()) {
+        runRaw(line);
+        return;
+    }
 
     if (m_runner->isRunning()) {
         append(QStringLiteral("[控制台] 已有进程在运行，请先停止或等待结束\n"), true);
@@ -285,6 +357,33 @@ void ConsolePanel::runWithToken(const AuthorizationToken& token, const ParsedCom
     m_stopButton->setEnabled(true);
 
     m_runner->start(token, pc.toolPath, pc.args, pc.targets);
+}
+
+void ConsolePanel::runRaw(const QString& line)
+{
+    if (m_rawProcess->state() != QProcess::NotRunning) {
+        append(QStringLiteral("[终端] 上一条命令还在运行，先停止或等它结束\n"), true);
+        return;
+    }
+
+    // 先记审计再启动。这条路径没有令牌、没有范围校验，事后能留下的痕迹
+    // 就只有这条记录 —— 放在启动前写，才能保证"先记录后执行"。
+    m_kernel->auditExternal(line, QStringLiteral("原始终端，不受范围约束"));
+
+    append(QStringLiteral("\n[终端] %1\n").arg(line));
+
+    m_runButton->setEnabled(false);
+    m_stopButton->setEnabled(true);
+    m_input->clear();
+
+    m_history.append(QStringLiteral("!%1").arg(line));
+    m_historyPos = m_history.size();
+
+    // 注意这里用的是 m_rawProcess，而不是 m_runner ——
+    // ProcessRunner::start 要求内核签发的 AuthorizationToken，而这条路
+    // 按定义就不该有令牌。两条路子必须分开，合并的那一刻就是它失效的
+    // 那一刻（要么多出一个绕过点，要么原始终端变得名不副实）。
+    m_rawProcess->start(QStringLiteral("cmd.exe"), { QStringLiteral("/c"), line });
 }
 
 bool ConsolePanel::confirmSensitive(const QString& pendingId, const ActionRequest& req,

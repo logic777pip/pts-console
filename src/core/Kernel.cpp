@@ -4,6 +4,7 @@
 #include "core/Crypto.h"
 #include "core/TargetMatcher.h"
 
+#include <QDebug>
 #include <QDir>
 #include <QFile>
 #include <QJsonArray>
@@ -357,6 +358,45 @@ Decision Kernel::finishAllow(const ActionRequest& req, const QString& rule,
     emit stateChanged();
     emit auditAppended();
     return d;
+}
+
+QList<Decision> Kernel::approveMany(const QStringList& pendingIds, const QString& operatorId)
+{
+    QList<Decision> out;
+    out.reserve(pendingIds.size());
+    for (const QString& id : pendingIds)
+        out.append(approve(id, operatorId));
+    return out;
+}
+
+void Kernel::auditExternal(const QString& command, const QString& note)
+{
+    AuditRecord rec;
+    rec.ts = QDateTime::currentDateTime();
+    rec.actor = m_actor;
+    rec.decision = QStringLiteral("raw_shell");
+    rec.action = QStringLiteral("raw_shell");
+    rec.tool = QStringLiteral("cmd.exe");
+    rec.rule = QStringLiteral("out-of-kernel");
+    rec.scopeRef = m_scope.loaded ? m_scope.engagementId : QString();
+
+    // 命令行原文写进审计。在这里是必要的：对一条不受范围约束的执行来说，
+    // 命令行就是唯一有意义的记录 —— 只存哈希的话，事后没办法回答
+    // "当时到底跑了什么"。
+    const QString why = note.isEmpty()
+                            ? QStringLiteral("不受内核管辖的原始终端命令")
+                            : note;
+    rec.reason = QStringLiteral("%1  |  %2").arg(why, command.left(600));
+    rec.argsHash = QStringLiteral("sha256:")
+                 + QString::fromLatin1(crypto::sha256(command.toUtf8()).toHex());
+
+    QString err;
+    if (!m_audit.append(rec, &err)) {
+        // 审计写不进去是严重问题：一条不受内核管辖的执行如果连记录都留不下，
+        // 那就真的没有任何痕迹了。不能静默吞掉。
+        qWarning("raw_shell 审计追加失败: %s", qPrintable(err));
+    }
+    emit auditAppended();
 }
 
 Decision Kernel::deny(const ActionRequest& req, const QString& rule, const QString& reason)

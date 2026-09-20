@@ -14,6 +14,7 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QFileInfo>
 #include <QTextStream>
 
 #ifdef Q_OS_WIN
@@ -192,6 +193,58 @@ void testSkillLibrary(const QString& skillsRoot)
           QStringLiteral("技能目录不存在 → 降级为空且给出说明"));
 }
 
+void testWorkspacePath(const QString& sandbox)
+{
+    section(QStringLiteral("工作区路径（沙箱边界）"));
+
+    AppPaths::setAppDirOverride(sandbox);
+    QDir().mkpath(AppPaths::workspaceDir());
+
+    struct Case { const char* in; bool ok; const char* why; };
+
+    const Case cases[] = {
+        { "a.txt",                true,  "普通相对路径" },
+        { "sub/dir/b.py",         true,  "多级相对路径" },
+        { "./a.txt",              true,  "带 ./ 前缀" },
+        { "sub/../a.txt",         true,  "归一后仍在沙箱内" },
+        { "../escape.txt",        false, "单层上跳" },
+        { "../../escape.txt",     false, "多层上跳" },
+        { "a/../../escape.txt",   false, "先下后上越出" },
+        { "..\\..\\escape.txt",   false, "反斜杠形式的上跳" },
+        { "/absolute.txt",        false, "绝对路径" },
+        { "C:/Windows/x.txt",     false, "带盘符路径" },
+        { "",                     false, "空路径" },
+        { "..",                   false, "纯上跳" },
+    };
+
+    for (const Case& c : cases) {
+        const QString got = AppPaths::resolveInWorkspace(QString::fromLatin1(c.in));
+        const bool accepted = !got.isEmpty();
+        check(accepted == c.ok,
+              QStringLiteral("%1：%2")
+                  .arg(QString::fromLatin1(c.why), c.ok ? QStringLiteral("应接受")
+                                                        : QStringLiteral("应拒绝")),
+              accepted ? QStringLiteral("却接受了，解析为 %1").arg(got)
+                       : QStringLiteral("却拒绝了"));
+    }
+
+    // 被拒绝的路径不能有副作用。先 mkpath 再校验的写法会让
+    // ../../evil 真的在沙箱外把目录建出来 —— 那时再拦住已经晚了。
+    const QString outside = QDir(sandbox).absoluteFilePath(QStringLiteral("escape.txt"));
+    check(!QFileInfo::exists(outside),
+          QStringLiteral("上跳路径未在沙箱外产生文件"));
+
+    const QString outsideDir = QDir(sandbox).absoluteFilePath(QStringLiteral("../ws-escape-dir"));
+    check(!QFileInfo::exists(outsideDir),
+          QStringLiteral("上跳路径未在沙箱外创建目录"));
+
+    // 正向用例要真的可用
+    const QString good = AppPaths::resolveInWorkspace(QStringLiteral("sub/dir/b.py"));
+    check(!good.isEmpty()
+              && good.startsWith(QFileInfo(AppPaths::workspaceDir()).canonicalFilePath()),
+          QStringLiteral("合法路径解析结果位于沙箱内"), good);
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -212,6 +265,14 @@ int main(int argc, char** argv)
     const QString skillsRoot =
         QDir(AppPaths::appDir()).filePath(QStringLiteral("skills"));
     testSkillLibrary(skillsRoot);
+
+    // 沙箱测试放到临时目录，不污染真是应用目录；
+    // 同时用 setAppDirOverride 把它隔离在临时位置。
+    const QString sandbox =
+        QDir(QDir::tempPath()).absoluteFilePath(QStringLiteral("pts-ws-selftest"));
+    QDir(sandbox).removeRecursively();
+    testWorkspacePath(sandbox);
+    QDir(sandbox).removeRecursively();
 
     out() << Qt::endl << "----------------------------------------------------------" << Qt::endl;
     out() << "  通过 " << g_pass << "   失败 " << g_fail << Qt::endl;

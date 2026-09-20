@@ -42,7 +42,15 @@ struct ActionProposal
     QString command;        // 完整命令行，交给 CommandParser
     QString rationale;      // 为什么做这个（要具体到机制，不要套话）
     QString expected;       // 预期观察 / 可证伪点
-};
+    // ---- 工作区写入
+    //
+    // 走这条路时 command 为空。它是**文件的创建**，不是进程的执行 ——
+    // 两者必须分开：写文件被限在 workspace/ 沙箱里，而执行需要过工具归类
+    // 与内核裁决。混成一条路的话，沙箱就形同虚设了。
+    QString writePath;      // 相对 workspace/ 的路径
+    QString writeContent;
+
+    bool isWrite() const { return !writePath.isEmpty(); }};
 
 // ------------------------------------------------------------------ 任务
 
