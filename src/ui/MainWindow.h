@@ -15,6 +15,8 @@ class QTimer;
 
 namespace pts {
 
+namespace bridge { class OakridgeClient; }
+
 class MapView;
 class OsintPanel;
 class ToolPanel;
@@ -54,6 +56,7 @@ private:
 
     void openSettings();
     void discoverMcpTools();
+    void syncFromOakridge();
 
     Kernel m_kernel;
     QByteArray m_key;
@@ -80,6 +83,7 @@ private:
     RagClient* m_rag = nullptr;
     McpClient* m_mcp = nullptr;
     LlmClient* m_llm = nullptr;
+    bridge::OakridgeClient* m_oakridge = nullptr;
     agent::SkillLibrary* m_skills = nullptr;
 
     QSet<QString> m_seenPending;

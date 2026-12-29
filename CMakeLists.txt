@@ -73,10 +73,14 @@ add_library(pts-core STATIC
     src/agent/SkillLibrary.cpp
     src/agent/LlmClient.h
     src/agent/LlmClient.cpp
+    src/agent/ModelRegistry.h
+    src/agent/ModelRegistry.cpp
     src/agent/Agent.h
     src/agent/Agent.cpp
     src/agent/Orchestrator.h
     src/agent/Orchestrator.cpp
+    src/bridge/OakridgeClient.h
+    src/bridge/OakridgeClient.cpp
 )
 target_include_directories(pts-core PUBLIC src)
 target_link_libraries(pts-core PUBLIC Qt6::Core Qt6::Network)
@@ -112,6 +116,18 @@ target_link_libraries(pts-threat PRIVATE pts-core Qt6::Widgets)
 add_executable(pts-agent-selftest src/cli/agent_selftest.cpp)
 target_link_libraries(pts-agent-selftest PRIVATE pts-core)
 
+# llama.cpp 模型模块管理（模块化导入 GGUF → models/<id>/model.json → 激活写 config/llm.json）
+add_executable(pts-modelctl src/cli/modelctl.cpp)
+target_link_libraries(pts-modelctl PRIVATE pts-core)
+
+# oakridge 本地桥接同步（headless）：取已签发 scope + 授权任务 + 回报结果（仅回环地址）
+add_executable(pts-oakridge-sync src/cli/oakridge_sync.cpp)
+target_link_libraries(pts-oakridge-sync PRIVATE pts-core)
+
+# oakridge 桥接 + 模型模块自检（进程内假 oakridge，离线）
+add_executable(pts-bridge-selftest src/cli/bridge_selftest.cpp)
+target_link_libraries(pts-bridge-selftest PRIVATE pts-core)
+
 # ---------------------------------------------------------------- gui
 add_executable(pts-console WIN32
     src/main.cpp
@@ -141,4 +157,4 @@ add_executable(pts-console WIN32
 target_link_libraries(pts-console PRIVATE pts-core Qt6::Gui Qt6::Widgets Qt6::Network)
 
 # 便携打包（windeployqt + 资源归集）
-install(TARGETS pts-console pts-scope-sign pts-kernel-selftest pts-toolctl pts-threat pts-agent-selftest RUNTIME DESTINATION .)
+install(TARGETS pts-console pts-scope-sign pts-kernel-selftest pts-toolctl pts-threat pts-agent-selftest pts-modelctl pts-oakridge-sync pts-bridge-selftest RUNTIME DESTINATION .)

@@ -1,6 +1,8 @@
 #include "ui/SettingsDialog.h"
 
 #include "agent/LlmClient.h"
+#include "agent/ModelRegistry.h"
+#include "bridge/OakridgeClient.h"
 #include "core/Kernel.h"
 #include "mcp/McpClient.h"
 #include "rag/RagClient.h"
@@ -11,8 +13,12 @@
 #include <QDoubleSpinBox>
 #include <QSpinBox>
 #include <QFont>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QFormLayout>
+#include <QGroupBox>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
@@ -137,9 +143,239 @@ QWidget* SettingsDialog::buildLlmTab()
     m_llmHint->setWordWrap(true);
     layout->addWidget(m_llmHint);
 
+    layout->addWidget(buildModelModuleGroup(page));
+    layout->addWidget(buildOakridgeGroup(page));
+
     layout->addStretch(1);
     loadLlm();
     return page;
+}
+
+// ------------------------------------------------------------------ llama.cpp 模型模块
+
+QWidget* SettingsDialog::buildModelModuleGroup(QWidget* parent)
+{
+    auto* box = new QGroupBox(QStringLiteral("llama.cpp 模型模块（模块化导入）"), parent);
+    auto* v = new QVBoxLayout(box);
+
+    auto* note = new QLabel(box);
+    note->setWordWrap(true);
+    note->setStyleSheet(QStringLiteral("color:#7a8590;"));
+    note->setText(QStringLiteral(
+        "把任意 llama.cpp 格式（GGUF）模型导入为独立模块：models/<id>/model.json。"
+        "激活后自动写入服务地址与模型名（config/llm.json）。\n"
+        "只校验 GGUF 文件头（魔数 GGUF + 版本），不解析权重、不执行程序。"
+        "端点仍需在 scope 的 targets.llm_endpoints 白名单内才允许请求。"));
+    v->addWidget(note);
+
+    auto* row = new QHBoxLayout();
+    row->addWidget(new QLabel(QStringLiteral("模块"), box));
+    m_moduleCombo = new QComboBox(box);
+    m_moduleCombo->setMinimumWidth(260);
+    row->addWidget(m_moduleCombo, 1);
+    auto* importBtn = new QPushButton(QStringLiteral("导入 GGUF…"), box);
+    auto* useBtn = new QPushButton(QStringLiteral("设为当前模型"), box);
+    auto* refreshBtn = new QPushButton(QStringLiteral("刷新"), box);
+    auto* removeBtn = new QPushButton(QStringLiteral("移除"), box);
+    row->addWidget(importBtn);
+    row->addWidget(useBtn);
+    row->addWidget(refreshBtn);
+    row->addWidget(removeBtn);
+    v->addLayout(row);
+
+    m_moduleInfo = new QLabel(box);
+    m_moduleInfo->setWordWrap(true);
+    v->addWidget(m_moduleInfo);
+
+    connect(importBtn, &QPushButton::clicked, this, &SettingsDialog::importModelGguf);
+    connect(useBtn, &QPushButton::clicked, this, &SettingsDialog::useSelectedModule);
+    connect(refreshBtn, &QPushButton::clicked, this, &SettingsDialog::reloadModelModules);
+    connect(removeBtn, &QPushButton::clicked, this, &SettingsDialog::removeSelectedModule);
+
+    reloadModelModules();
+    return box;
+}
+
+void SettingsDialog::reloadModelModules()
+{
+    if (!m_moduleCombo || !m_moduleInfo)
+        return;
+    QString err;
+    const QVector<ModelModule> mods = ModelRegistry::scan(&err);
+    const QString active = ModelRegistry::activeId();
+    m_moduleCombo->clear();
+    for (const ModelModule& m : mods) {
+        QString label = m.name;
+        if (m.id == active)
+            label += QStringLiteral("  ★ 当前");
+        if (!m.ggufPresent)
+            label += QStringLiteral("  （GGUF 缺失）");
+        else if (!m.ggufValid)
+            label += QStringLiteral("  （GGUF 校验失败）");
+        m_moduleCombo->addItem(label, m.id);
+    }
+    m_moduleInfo->setStyleSheet(QStringLiteral("color:#7a8590;"));
+    if (mods.isEmpty()) {
+        m_moduleInfo->setText(QStringLiteral(
+            "还没有导入任何模型模块（目录：%1）。点「导入 GGUF…」选择本地 GGUF 模型文件。")
+                                  .arg(ModelRegistry::modulesDir()));
+    } else if (!err.isEmpty()) {
+        m_moduleInfo->setText(err);
+    } else {
+        m_moduleInfo->setText(QStringLiteral("已发现 %1 个模型模块。").arg(mods.size()));
+    }
+}
+
+void SettingsDialog::importModelGguf()
+{
+    const QString path = QFileDialog::getOpenFileName(
+        this, QStringLiteral("选择 GGUF 模型文件"), QString(),
+        QStringLiteral("GGUF 模型 (*.gguf);;所有文件 (*)"));
+    if (path.isEmpty())
+        return;
+
+    const QFileInfo fi(path);
+    bool ok = false;
+    const QString name = QInputDialog::getText(this, QStringLiteral("模块名称"),
+                                               QStringLiteral("展示名（留空用文件名）"), QLineEdit::Normal,
+                                               fi.completeBaseName(), &ok).trimmed();
+    if (!ok)
+        return;
+    const int ctx = QInputDialog::getInt(this, QStringLiteral("上下文长度"),
+                                         QStringLiteral("ctx（llama-server 建议值）"), 8192, 512, 131072, 512, &ok);
+    if (!ok)
+        return;
+    const int port = QInputDialog::getInt(this, QStringLiteral("llama-server 端口"),
+                                          QStringLiteral("端口（base_url 默认 http://127.0.0.1:<port>/v1）"),
+                                          8080, 1, 65535, 1, &ok);
+    if (!ok)
+        return;
+
+    QString id;
+    QString err;
+    if (!ModelRegistry::importGguf(path, name, ctx, 99, port, QString(), QString(), QString(), QString(),
+                                   &id, &err)) {
+        QMessageBox::warning(this, QStringLiteral("导入失败"), err);
+        return;
+    }
+    reloadModelModules();
+    const int idx = m_moduleCombo->findData(id);
+    if (idx >= 0)
+        m_moduleCombo->setCurrentIndex(idx);
+    m_moduleInfo->setText(QStringLiteral("已导入模块 %1（models/%1/model.json）。点「设为当前模型」激活。").arg(id));
+}
+
+void SettingsDialog::useSelectedModule()
+{
+    const QString id = m_moduleCombo->currentData().toString();
+    if (id.isEmpty())
+        return;
+    QString err;
+    if (!ModelRegistry::activate(id, &err)) {
+        QMessageBox::warning(this, QStringLiteral("激活失败"), err);
+        return;
+    }
+    loadLlm();
+    if (m_llm)
+        m_llm->setSettings(LlmSettings::load());
+    reloadModelModules();
+    m_moduleInfo->setText(QStringLiteral(
+        "已激活模块 %1，config/llm.json 已更新。注意：端点仍需在 scope 的 llm_endpoints 白名单内。").arg(id));
+}
+
+void SettingsDialog::removeSelectedModule()
+{
+    const QString id = m_moduleCombo->currentData().toString();
+    if (id.isEmpty())
+        return;
+    if (QMessageBox::question(this, QStringLiteral("移除模块"),
+                              QStringLiteral("移除模块 %1？（只删除 models/%1/model.json，不删除 GGUF 文件）")
+                                  .arg(id)) != QMessageBox::Yes)
+        return;
+    QString err;
+    if (!ModelRegistry::removeModule(id, &err)) {
+        QMessageBox::warning(this, QStringLiteral("移除失败"), err);
+        return;
+    }
+    reloadModelModules();
+}
+
+// ------------------------------------------------------------------ oakridge 本地桥接
+
+QWidget* SettingsDialog::buildOakridgeGroup(QWidget* parent)
+{
+    auto* box = new QGroupBox(QStringLiteral("oakridge 本地桥接（有且仅接受本机回环地址）"), parent);
+    auto* v = new QVBoxLayout(box);
+
+    auto* note = new QLabel(box);
+    note->setWordWrap(true);
+    note->setStyleSheet(QStringLiteral("color:#7a8590;"));
+    note->setText(QStringLiteral(
+        "pts-console 只从本机 oakridge 的本地接口获取授权任务与 scope 签名（config/oakridge.json）。"
+        "非回环地址（127.0.0.1 / ::1 / localhost 之外）会被直接拒绝，一个字节都不会发出去。"));
+    v->addWidget(note);
+
+    auto* form = new QFormLayout();
+    m_oakEnabled = new QCheckBox(QStringLiteral("启用 oakridge 本地桥接"), box);
+    form->addRow(QString(), m_oakEnabled);
+    m_oakUrl = new QLineEdit(box);
+    m_oakUrl->setPlaceholderText(QStringLiteral("http://127.0.0.1:8721"));
+    form->addRow(QStringLiteral("base_url"), m_oakUrl);
+    m_oakToken = new QLineEdit(box);
+    m_oakToken->setEchoMode(QLineEdit::Password);
+    m_oakToken->setPlaceholderText(QStringLiteral("data/oakridge_endpoint.json 里的 token"));
+    form->addRow(QStringLiteral("token"), m_oakToken);
+    v->addLayout(form);
+
+    auto* row = new QHBoxLayout();
+    auto* saveBtn = new QPushButton(QStringLiteral("保存桥接配置"), box);
+    row->addWidget(saveBtn);
+    m_oakHint = new QLabel(box);
+    m_oakHint->setStyleSheet(QStringLiteral("color:#7a8590;"));
+    row->addWidget(m_oakHint, 1);
+    v->addLayout(row);
+
+    connect(saveBtn, &QPushButton::clicked, this, &SettingsDialog::saveOakridgeConfig);
+    loadOakridgeConfig();
+    return box;
+}
+
+void SettingsDialog::loadOakridgeConfig()
+{
+    if (!m_oakUrl || !m_oakToken || !m_oakEnabled || !m_oakHint)
+        return;
+    const bridge::OakridgeConfig c = bridge::OakridgeConfig::load();
+    m_oakEnabled->setChecked(c.enabled);
+    m_oakUrl->setText(c.baseUrl);
+    m_oakToken->setText(c.token);
+    if (c.baseUrl.isEmpty()) {
+        m_oakHint->setText(QStringLiteral("尚未配置（config/oakridge.json）"));
+    } else if (!bridge::OakridgeClient::isLoopbackUrl(c.baseUrl)) {
+        m_oakHint->setStyleSheet(QStringLiteral("color:#d08070;"));
+        m_oakHint->setText(QStringLiteral("非回环地址，将被拒绝"));
+    } else {
+        m_oakHint->setText(QStringLiteral("仅本机回环地址 ✓"));
+    }
+}
+
+void SettingsDialog::saveOakridgeConfig()
+{
+    bridge::OakridgeConfig c;
+    c.enabled = m_oakEnabled->isChecked();
+    c.baseUrl = m_oakUrl->text().trimmed();
+    c.token = m_oakToken->text().trimmed();
+    if (!c.baseUrl.isEmpty() && !bridge::OakridgeClient::isLoopbackUrl(c.baseUrl)) {
+        QMessageBox::warning(this, QStringLiteral("地址被拒绝"),
+                             QStringLiteral("只接受本机回环地址的 oakridge 接口（http://127.0.0.1:<port>、http://[::1]:<port> 或 http://localhost:<port>）。"));
+        return;
+    }
+    QString err;
+    if (!bridge::OakridgeConfig::save(c, &err)) {
+        QMessageBox::warning(this, QStringLiteral("保存失败"), err);
+        return;
+    }
+    m_oakHint->setStyleSheet(QStringLiteral("color:#50b070;"));
+    m_oakHint->setText(QStringLiteral("已保存 config/oakridge.json"));
 }
 
 void SettingsDialog::loadLlm()

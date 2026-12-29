@@ -2,6 +2,7 @@
 
 #include "agent/LlmClient.h"
 #include "agent/SkillLibrary.h"
+#include "bridge/OakridgeClient.h"
 #include "core/AppPaths.h"
 #include "mcp/McpClient.h"
 #include "rag/RagClient.h"
@@ -22,6 +23,8 @@
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QHeaderView>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QMessageBox>
 #include <QPushButton>
@@ -77,6 +80,9 @@ MainWindow::MainWindow(QWidget* parent)
     // 白名单为空，一个字节都不会发出去。
     m_llm = new LlmClient(this);
     m_llm->setSettings(LlmSettings::load());
+
+    // oakridge 本地桥接（仅回环地址）：取已签发 scope + 授权任务 + 回报结果
+    m_oakridge = new bridge::OakridgeClient(this);
 
     m_skills = new agent::SkillLibrary();
     m_skills->load(QDir(AppPaths::appDir()).filePath(QStringLiteral("skills")));
@@ -200,6 +206,7 @@ void MainWindow::buildUi()
 
     // ---- 多 agent 协同
     m_agents = new AgentPanel(&m_kernel, &m_registry, m_llm, m_skills, tabs);
+    m_agents->setOakridgeClient(m_oakridge);
     tabs->addTab(m_agents, QStringLiteral("AI 协同"));
 
     // 待批准
@@ -356,6 +363,9 @@ void MainWindow::buildToolbar()
 
     auto* loadScopeAction = bar->addAction(QStringLiteral("加载授权范围…"));
     connect(loadScopeAction, &QAction::triggered, this, [this] { promptAndLoadScope(); });
+
+    auto* syncAction = bar->addAction(QStringLiteral("从 oakridge 同步…"));
+    connect(syncAction, &QAction::triggered, this, &MainWindow::syncFromOakridge);
 
     auto* settingsAction = bar->addAction(QStringLiteral("设置…"));
     connect(settingsAction, &QAction::triggered, this, &MainWindow::openSettings);
@@ -692,6 +702,57 @@ void MainWindow::refreshAudit()
     }
 
     m_auditTable->scrollToBottom();
+}
+
+// ------------------------------------------------------------------ oakridge 本地桥接
+
+void MainWindow::syncFromOakridge()
+{
+    QString err;
+    bridge::OakridgeConfig cfg = bridge::OakridgeConfig::load(&err);
+    m_oakridge->setConfig(cfg);
+
+    QString why;
+    if (!m_oakridge->available(&why)) {
+        QMessageBox::information(this, QStringLiteral("oakridge 本地桥接不可用"), why);
+        return;
+    }
+
+    QStringList lines;
+
+    // 1) 取已签发 scope → 落盘 → 交给内核验签加载（验签与时间窗判定仍在内核里）
+    QJsonObject scopeObj;
+    if (m_oakridge->fetchScope(&scopeObj, &err)) {
+        const QString path = QDir(AppPaths::configDir()).filePath(QStringLiteral("engagement.oakridge.scope.json"));
+        QDir().mkpath(AppPaths::configDir());
+        QFile f(path);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            f.write(QJsonDocument(scopeObj).toJson(QJsonDocument::Indented));
+            f.close();
+            QString kerr;
+            if (m_kernel.loadScope(path, m_key, &kerr)) {
+                lines << QStringLiteral("已同步并加载 oakridge 签发的 scope：%1").arg(m_kernel.scope().engagementId);
+                refreshState();
+            } else {
+                lines << QStringLiteral("scope 加载被内核拒绝：%1").arg(kerr);
+            }
+        } else {
+            lines << QStringLiteral("无法写入 %1：%2").arg(path, f.errorString());
+        }
+    } else {
+        lines << QStringLiteral("未取到 scope：%1").arg(err);
+    }
+
+    // 2) 取授权任务 → 交给 AgentPanel 队列（逐条走现有的 agent 编排；agent 仍绕不过内核）
+    QVector<bridge::OakridgeTask> tasks;
+    if (m_oakridge->fetchTasks(&tasks, &err)) {
+        lines << QStringLiteral("取到 %1 条授权任务，已加入执行队列。").arg(tasks.size());
+        m_agents->enqueueOakridgeTasks(tasks);
+    } else {
+        lines << QStringLiteral("未取到任务：%1").arg(err);
+    }
+
+    QMessageBox::information(this, QStringLiteral("oakridge 同步"), lines.join(QLatin1Char('\n')));
 }
 
 } // namespace pts

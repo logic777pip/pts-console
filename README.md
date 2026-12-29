@@ -89,7 +89,7 @@ cmake -B build
 cmake --build build
 ```
 
-产物包含 `pts-console` 主程序、`pts-kernel-selftest`、`pts-scope-sign`、`pts-toolctl`、`pts-threat`。完整构建与打包说明见 `docs/BUILD.md`。
+产物包含 `pts-console` 主程序、`pts-kernel-selftest`、`pts-scope-sign`、`pts-toolctl`、`pts-threat`、`pts-agent-selftest`，以及 oakridge 对接相关的 `pts-modelctl`、`pts-oakridge-sync`、`pts-bridge-selftest`。完整构建与打包说明见 `docs/BUILD.md`。
 
 ### 签发 scope 并启动
 
@@ -104,8 +104,44 @@ pts-console
 ### 自检
 
 ```bash
-pts-kernel-selftest
+pts-kernel-selftest      # 授权内核（105）
+pts-agent-selftest       # 多 agent（端点白名单/技能加载）
+pts-bridge-selftest      # oakridge 本地桥接 + llama.cpp 模型模块（43）
+pts-modelctl --selftest  # 模型模块导入/激活/移除（25）
 ```
+
+### 与 oakridge 编排层对接（本机桥接 + llama.cpp 模型模块）
+
+oakridge 是只做编排的独立桌面应用：它分析情报、编排任务、**人工确认后签发 scope**，
+再把授权任务下发到三个执行 agent。pts-console 这一端只新增两块能力：
+
+**1）`llama.cpp` 模型模块化导入**（`pts-modelctl` / 设置 → 模型 → 模型模块）
+
+```bash
+pts-modelctl --import D:\models\qwen2.5-14b-instruct-q4_k_m.gguf --name Qwen2.5-14B --ctx 8192 --port 8080
+pts-modelctl --list          # ★ = 当前激活模块
+pts-modelctl --use qwen2.5-14b          # 写 config/llm.json：base_url=http://127.0.0.1:8080/v1, model=<served name>
+```
+
+- 任意 GGUF（llama.cpp 格式）都能导入为模块：`models/<id>/model.json`（只读描述）。
+- 只校验 GGUF 文件头（魔数 `GGUF` + 版本 1..4），**不解析权重、不执行任何程序**；移除模块不删 GGUF。
+- 激活只写 `config/llm.json`（OpenAI 兼容端点）——端点仍必须在签名 scope 的 `targets.llm_endpoints` 白名单内。
+
+**2）oakridge 本地接口（有且仅有本机回环地址）**
+
+pts-console 通过一个**只允许本机回环地址**（127.0.0.1 / ::1 / localhost）的本地接口，
+从 oakridge 获取**授权任务**与**scope 签名**（`config/oakridge.json`）：
+
+```json
+{ "enabled": true, "base_url": "http://127.0.0.1:8721", "token": "<oakridge data/oakridge_endpoint.json 里的 token>" }
+```
+
+- 工具栏「**从 oakridge 同步…**」：`GET /oakridge/v1/scope` → 落盘 `config/engagement.oakridge.scope.json`
+  → 交给**内核**验签加载（验签失败照旧降级只读）；`GET /oakridge/v1/tasks?agent=red` → 加入 AgentPanel 任务队列，
+  逐条走现有总控/领域 agent 编排（agent 仍绕不过内核）；完成后 `POST /oakridge/v1/tasks/<id>/result` 回报。
+- 非回环地址在加载/请求前即被拒绝，**一个字节都不会发出**（`pts-bridge-selftest` 覆盖）。
+- headless：`pts-oakridge-sync [--scope-out <file>] [--tasks-json] [--report <task_id> --status done --summary "..."]`
+- 详见 [`docs/OAKRIDGE-BRIDGE.md`](docs/OAKRIDGE-BRIDGE.md)。
 
 ---
 

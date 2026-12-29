@@ -1,6 +1,7 @@
 #pragma once
 
 #include "agent/AgentTypes.h"
+#include "bridge/OakridgeClient.h"
 
 #include <QString>
 #include <QVector>
@@ -47,10 +48,23 @@ public:
 
     bool running() const;
 
+    // oakridge 本地桥接：绑定客户端（由 MainWindow 创建并传入）；入队 oakridge 下发的授权任务。
+    void setOakridgeClient(bridge::OakridgeClient* client) { m_oakridge = client; }
+    void enqueueOakridgeTasks(const QVector<bridge::OakridgeTask>& tasks);
+
 private:
+    struct OakridgeRun
+    {
+        QString taskId;
+        QString objective;
+        QStringList targets;
+    };
+
     void buildUi();
     void onRun();
     void onStop();
+    void launchOrchestrator(const QString& objective, const QStringList& targets);
+    void startNextOakridgeTask();
     void onEvent(const agent::AgentEvent& e);
     void onApprovalNeeded(const QString& pendingId, const QString& roleLabel,
                           const QString& command, const QString& rationale,
@@ -91,6 +105,10 @@ private:
     bool m_asking = false;
 
     QString m_lastReport;
+
+    bridge::OakridgeClient* m_oakridge = nullptr;
+    QVector<OakridgeRun> m_oakQueue;
+    QString m_currentOakTaskId;
 };
 
 } // namespace pts

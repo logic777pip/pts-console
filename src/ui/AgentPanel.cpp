@@ -297,18 +297,24 @@ void AgentPanel::onRun()
         return;
     }
 
-    m_report->clear();
-    m_activity->clear();
-    m_taskTable->setRowCount(0);
-
-    m_orch->setMaxParallel(m_parallel->value());
-
     QStringList targets;
     for (const QString& t : m_targets->text().split(QLatin1Char(','), Qt::SkipEmptyParts)) {
         const QString s = t.trimmed();
         if (!s.isEmpty())
             targets.append(s);
     }
+
+    launchOrchestrator(objective, targets);
+}
+
+// 真正启动一轮总控编排（人工下发与 oakridge 任务队列共用同一入口）。
+void AgentPanel::launchOrchestrator(const QString& objective, const QStringList& targets)
+{
+    m_report->clear();
+    m_activity->clear();
+    m_taskTable->setRowCount(0);
+
+    m_orch->setMaxParallel(m_parallel->value());
 
     m_runButton->setEnabled(false);
     m_stopButton->setEnabled(true);
@@ -322,6 +328,85 @@ void AgentPanel::onStop()
     // 队列里还没弹的确认请求全部作废：中止之后它们已经失去意义
     m_askQueue.clear();
     m_stopButton->setEnabled(false);
+
+    if (!m_currentOakTaskId.isEmpty() && m_oakridge) {
+        QString err;
+        m_oakridge->reportResult(m_currentOakTaskId, QStringLiteral("failed"),
+                                 QStringLiteral("操作员在 pts-console 中止了运行"), &err);
+        m_currentOakTaskId.clear();
+    }
+    m_oakQueue.clear();
+}
+
+// ------------------------------------------------------------------ oakridge 任务队列
+
+void AgentPanel::enqueueOakridgeTasks(const QVector<bridge::OakridgeTask>& tasks)
+{
+    for (const bridge::OakridgeTask& t : tasks) {
+        OakridgeRun r;
+        r.taskId = t.id;
+        r.objective = t.objective.trimmed().isEmpty() ? t.title : t.objective.trimmed();
+        r.targets = t.targets;
+        if (r.objective.isEmpty())
+            r.objective = QStringLiteral("评估任务 %1").arg(t.id);
+        m_oakQueue.append(r);
+    }
+    if (!running())
+        startNextOakridgeTask();
+}
+
+void AgentPanel::startNextOakridgeTask()
+{
+    if (running())
+        return;
+
+    while (!m_oakQueue.isEmpty()) {
+        const OakridgeRun r = m_oakQueue.takeFirst();
+
+        auto fail = [&](const QString& why) {
+            if (m_oakridge) {
+                QString err;
+                m_oakridge->reportResult(r.taskId, QStringLiteral("failed"), why, &err);
+            }
+            appendActivity([&] {
+                AgentEvent e;
+                e.ts = QDateTime::currentDateTime();
+                e.role = AgentRole::Orchestrator;
+                e.kind = QStringLiteral("blocked");
+                e.text = QStringLiteral("oakridge 任务 %1 未执行：%2").arg(r.taskId, why);
+                return e;
+            }());
+        };
+
+        if (!m_llm->configured()) {
+            fail(QStringLiteral("模型未配置（设置 → 模型）"));
+            continue;
+        }
+        QString why;
+        if (!m_llm->endpointAllowed(&why)) {
+            fail(why);
+            continue;
+        }
+        if (!m_kernel->hasValidScope()) {
+            fail(QStringLiteral("没有有效的授权范围（scope 未加载/验签失败/超窗）"));
+            continue;
+        }
+
+        m_currentOakTaskId = r.taskId;
+        m_objective->setText(r.objective);
+        m_targets->setText(r.targets.join(QLatin1Char(',')));
+        refreshStatus();
+        appendActivity([&] {
+            AgentEvent e;
+            e.ts = QDateTime::currentDateTime();
+            e.role = AgentRole::Orchestrator;
+            e.kind = QStringLiteral("task");
+            e.text = QStringLiteral("接受 oakridge 授权任务 %1：%2").arg(r.taskId, r.objective);
+            return e;
+        }());
+        launchOrchestrator(r.objective, r.targets);
+        return;
+    }
 }
 
 // ------------------------------------------------------------------ 活动流
@@ -470,6 +555,15 @@ void AgentPanel::onFinished(const QString& report)
         e.text = QStringLiteral("全部完成，报告已生成");
         return e;
     }());
+
+    if (!m_currentOakTaskId.isEmpty()) {
+        if (m_oakridge) {
+            QString err;
+            m_oakridge->reportResult(m_currentOakTaskId, QStringLiteral("done"), report, &err);
+        }
+        m_currentOakTaskId.clear();
+        QTimer::singleShot(0, this, [this] { startNextOakridgeTask(); });
+    }
 }
 
 } // namespace pts
