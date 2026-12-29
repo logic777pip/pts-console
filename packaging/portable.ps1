@@ -1,4 +1,4 @@
-# 把构建产物打包成一个可拷贝即用的 Windows 便携文件夹。
+﻿# 把构建产物打包成一个可拷贝即用的 Windows 便携文件夹。
 #
 # 用法：
 #   powershell -ExecutionPolicy Bypass -File packaging\portable.ps1 `
@@ -46,7 +46,7 @@ function Warn($m) { Write-Host "    [注意] $m" -ForegroundColor Yellow }
 
 # ---------------------------------------------------------------- 定位产物
 
-$exes = @("pts-console.exe", "pts-scope-sign.exe", "pts-kernel-selftest.exe", "pts-toolctl.exe", "pts-threat.exe")
+$exes = @("pts-console.exe", "pts-scope-sign.exe", "pts-kernel-selftest.exe", "pts-toolctl.exe", "pts-threat.exe", "pts-agent-selftest.exe", "pts-modelctl.exe", "pts-oakridge-sync.exe", "pts-bridge-selftest.exe")
 $resolved = @{}
 
 foreach ($exe in $exes) {
