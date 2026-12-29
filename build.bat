@@ -30,16 +30,16 @@ rem ============================================================
 
 setlocal
 
-set "MINGW=D:\qt-deps\Tools\mingw1310_64\bin"
-rem Python venv lives on D: -- E:\apt_tool was full, and the venv is the
-rem only part of this toolchain that was living on the crowded drive.
-set "PYVENV=D:\pts-venv\Scripts"
+set "MINGW=C:\Qt\Tools\mingw1310_64\bin"
+rem Python venv (cmake/ninja) may live outside the project dir; override with PYVENV if needed.
+rem Default below assumes a venv next to the project.
+set "PYVENV=%~dp0.venv\Scripts"
 
 set "BUILD_DIR=%~1"
-if "%BUILD_DIR%"=="" set "BUILD_DIR=D:\pts-build"
+if "%BUILD_DIR%"=="" set "BUILD_DIR=%~dp0build"
 
 set "QT_DIR=%~2"
-if "%QT_DIR%"=="" set "QT_DIR=D:\qt-deps\6.8.3\mingw_64"
+if "%QT_DIR%"=="" set "QT_DIR=C:\Qt\6.8.3\mingw_64"
 
 set "BUILD_TYPE=%~3"
 if "%BUILD_TYPE%"=="" set "BUILD_TYPE=Release"

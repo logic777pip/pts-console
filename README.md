@@ -118,7 +118,7 @@ oakridge 是只做编排的独立桌面应用：它分析情报、编排任务�
 **1）`llama.cpp` 模型模块化导入**（`pts-modelctl` / 设置 → 模型 → 模型模块）
 
 ```bash
-pts-modelctl --import D:\models\qwen2.5-14b-instruct-q4_k_m.gguf --name Qwen2.5-14B --ctx 8192 --port 8080
+pts-modelctl --import C:\models\qwen2.5-14b-instruct-q4_k_m.gguf --name Qwen2.5-14B --ctx 8192 --port 8080
 pts-modelctl --list          # ★ = 当前激活模块
 pts-modelctl --use qwen2.5-14b          # 写 config/llm.json：base_url=http://127.0.0.1:8080/v1, model=<served name>
 ```

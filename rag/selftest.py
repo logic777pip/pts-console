@@ -2,7 +2,7 @@
 
 不依赖 pytest，直接跑：
 
-    E:\\apt_tool\\.venv\\Scripts\\python.exe rag\\selftest.py
+    .venv\\Scripts\\python.exe rag\\selftest.py
 
 重点验证清洗器是否真的挡住了不该入库的东西 ——
 这是知识库最容易出事的地方（凭据与客户数据跨项目流动）。

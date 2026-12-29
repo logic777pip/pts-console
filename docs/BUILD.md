@@ -10,7 +10,7 @@
 
 本机检测结果（2026-09-17）：
 
-- 已有：MinGW g++ 15.2.0（`D:\x86_64-15.2.0-...\mingw64\bin`）、Visual Studio（`D:\visual studio`）、winget、dotnet、python
+- 已有：MinGW g++ 15.2.0（`<mingw>\bin`）、Visual Studio（`<Visual Studio 安装目录>`）、winget、dotnet、python
 - **缺少：CMake、Qt6** —— 这两项需要先装
 
 ## 装依赖

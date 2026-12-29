@@ -12,7 +12,7 @@ rem ============================================================
 setlocal
 cd /d "%~dp0\.."
 
-set "PYTHON=D:\pts-venv\Scripts\python.exe"
+set "PYTHON=%~dp0..\.venv\Scripts\python.exe"
 if not exist "%PYTHON%" (
     echo [ERROR] Python not found: %PYTHON%
     echo         Edit PYTHON in this script, or install the venv first.

@@ -26,7 +26,7 @@ bluebox（蓝队应急）、MemDebug（沙箱动态 payload 分析）。
   "name": "Qwen2.5-14B Instruct",
   "engine": "llama.cpp",
   "format": "gguf",
-  "gguf": "D:/models/qwen2.5-14b-instruct-q4_k_m.gguf",
+  "gguf": "C:/models/qwen2.5-14b-instruct-q4_k_m.gguf",
   "ctx": 8192, "ngl": 99, "port": 8080,
   "base_url": "",          // 留空 → http://127.0.0.1:<port>/v1
   "served_name": "",       // 留空 → gguf 文件名去扩展名（llama-server 可接受任意 model 字段）

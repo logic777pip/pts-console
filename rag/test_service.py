@@ -2,7 +2,7 @@
 
 需要服务已在运行。用法：
 
-    E:\\apt_tool\\.venv\\Scripts\\python.exe rag\\test_service.py [base_url]
+    .venv\\Scripts\\python.exe rag\\test_service.py [base_url]
 
 默认 base_url 为 http://127.0.0.1:8899
 """

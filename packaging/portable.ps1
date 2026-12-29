@@ -1,13 +1,13 @@
-﻿# 把构建产物打包成一个可拷贝即用的 Windows 便携文件夹。
+# 把构建产物打包成一个可拷贝即用的 Windows 便携文件夹。
 #
 # 用法：
 #   powershell -ExecutionPolicy Bypass -File packaging\portable.ps1 `
-#       -BuildDir D:\pts-build -OutDir D:\pts-dist `
-#       -QtBin "D:\qt-deps\6.8.3\mingw_64\bin" `
-#       -MinGW "D:\qt-deps\Tools\mingw1310_64\bin"
+#       -BuildDir build -OutDir dist `
+#       -QtBin "C:\Qt\6.8.3\mingw_64\bin" `
+#       -MinGW "C:\Qt\Tools\mingw1310_64\bin"
 #
 # Debug 构建打包（需先用 build.bat ... Debug 构建）：
-#   ... -BuildDir D:\pts-build-debug -Config Debug
+#   ... -BuildDir build-debug -Config Debug
 #   默认输出目录会自动变成 PTS-Console-Debug，不会把 Release 包冲掉。
 #
 # 【Qt Debug 库的现实】
@@ -101,7 +101,7 @@ foreach ($kv in $resolved.GetEnumerator()) {
 # ---------------------------------------------------------------- 部署 Qt 运行时
 
 if (-not $QtBin) {
-    foreach ($c in @("D:\qt-deps\6.8.3\mingw_64\bin",
+    foreach ($c in @("C:\Qt\6.8.3\mingw_64\bin",
                      "C:\Qt\6.8.3\mingw_64\bin",
                      "C:\Qt\6.8.3\msvc2022_64\bin")) {
         if (Test-Path (Join-Path $c "windeployqt.exe")) { $QtBin = $c; break }
@@ -148,7 +148,7 @@ if ($QtBin -and (Test-Path (Join-Path $QtBin "windeployqt.exe"))) {
 # MinGW 构建还需要这三支运行时 DLL。
 # MSVC 构建（静态 CRT）不需要，本脚本会跳过。
 if (-not $MinGW) {
-    foreach ($c in @("D:\qt-deps\Tools\mingw1310_64\bin",
+    foreach ($c in @("C:\Qt\Tools\mingw1310_64\bin",
                      "C:\Qt\Tools\mingw1310_64\bin")) {
         if (Test-Path (Join-Path $c "libstdc++-6.dll")) { $MinGW = $c; break }
     }

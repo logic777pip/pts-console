@@ -25,10 +25,10 @@
 ## 安装
 
 ```powershell
-D:\pts-venv\Scripts\python.exe -m pip install -r rag\requirements.txt
+.venv\Scripts\python.exe -m pip install -r rag\requirements.txt
 ```
 
-> 虚拟环境在 `D:\pts-venv`（不在工程目录里）。原因是工程所在的 E 盘整体已满 ——
+> 虚拟环境建在工程目录的 `.venv/`（如放在别处，请按实际路径替换命令）。
 > 把 537 MB 的 Python 环境放到 D 盘可以腾出空间，也让工程目录只留源码。
 > 换机器时需要重新建 venv，并同步修改 `build.bat` 与 `run_service.bat` 里的路径。
 
@@ -50,7 +50,7 @@ rag\run_service.bat
 或手动：
 
 ```powershell
-D:\pts-venv\Scripts\python.exe -m uvicorn pts_rag.service:app --host 127.0.0.1 --port 8899 --app-dir rag
+.venv\Scripts\python.exe -m uvicorn pts_rag.service:app --host 127.0.0.1 --port 8899 --app-dir rag
 ```
 
 ## 配置
