@@ -16,6 +16,7 @@
 #include "agent/LlmClient.h"
 #include "agent/ModelRegistry.h"
 #include "core/AppPaths.h"
+#include "core/Console.h"
 
 #include <QCommandLineParser>
 #include <QCoreApplication>
@@ -33,8 +34,8 @@ using namespace pts;
 
 namespace {
 
-QTextStream& out() { static QTextStream s(stdout); return s; }
-QTextStream& err() { static QTextStream s(stderr); return s; }
+using pts::console::out;
+using pts::console::err;
 
 int fail(const QString& msg)
 {
@@ -228,7 +229,7 @@ int selftest()
 int main(int argc, char** argv)
 {
 #ifdef Q_OS_WIN
-    SetConsoleOutputCP(CP_UTF8);
+    pts::console::initUtf8();
 #endif
     QCoreApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("pts-modelctl"));
@@ -251,7 +252,12 @@ int main(int argc, char** argv)
     p.addOption({QStringLiteral("served-name"), QStringLiteral("请求体里的 model 字段"), QStringLiteral("name")});
     p.addOption({QStringLiteral("api-key"), QStringLiteral("API Key（本地模型留空）"), QStringLiteral("key")});
     p.addOption({QStringLiteral("notes"), QStringLiteral("备注"), QStringLiteral("text")});
-    p.process(app);
+    
+    {
+        const int rc = pts::console::parseCommon(p);
+        if (rc >= 0)
+            return rc;
+    }
 
     if (p.isSet(QStringLiteral("selftest")))
         return selftest();
@@ -280,6 +286,6 @@ int main(int argc, char** argv)
         out() << (a.isEmpty() ? QStringLiteral("（无激活模块）") : a) << Qt::endl;
         return 0;
     }
-    p.showHelp(1);
+    pts::console::printHelp(p, 1);
     return 2;
 }

@@ -10,6 +10,7 @@
 //   · 审计链被篡改必须能检出
 
 #include "core/AppPaths.h"
+#include "core/Console.h"
 #include "core/Crypto.h"
 #include "core/Kernel.h"
 #include "core/Scope.h"
@@ -38,7 +39,7 @@ namespace {
 int g_pass = 0;
 int g_fail = 0;
 
-QTextStream& out() { static QTextStream s(stdout); return s; }
+using pts::console::out;
 
 void check(bool ok, const QString& name, const QString& detail = QString())
 {
@@ -222,7 +223,7 @@ int main(int argc, char** argv)
 #ifdef Q_OS_WIN
     // cmd / PowerShell 默认按 OEM 代码页（本机 GBK）解释子进程的字节流，
     // 直接写 UTF-8 会变成乱码。显式把控制台输出代码页切到 UTF-8。
-    SetConsoleOutputCP(CP_UTF8);
+    pts::console::initUtf8();
 #endif
 
     QTemporaryDir tmp;

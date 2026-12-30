@@ -15,6 +15,7 @@
 
 #include "bridge/OakridgeClient.h"
 #include "core/AppPaths.h"
+#include "core/Console.h"
 #include "core/Crypto.h"
 #include "core/Scope.h"
 
@@ -35,8 +36,8 @@ using namespace pts;
 
 namespace {
 
-QTextStream& out() { static QTextStream s(stdout); return s; }
-QTextStream& err() { static QTextStream s(stderr); return s; }
+using pts::console::out;
+using pts::console::err;
 
 QByteArray loadKeyBytes(const QString& path, QString* error)
 {
@@ -83,7 +84,7 @@ bool readConfigFrom(const QString& path, bridge::OakridgeConfig* out, QString* e
 int main(int argc, char** argv)
 {
 #ifdef Q_OS_WIN
-    SetConsoleOutputCP(CP_UTF8);
+    pts::console::initUtf8();
 #endif
     QCoreApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("pts-oakridge-sync"));
@@ -101,7 +102,12 @@ int main(int argc, char** argv)
     p.addOption({QStringLiteral("report"), QStringLiteral("回报任务结果：task_id status [summary]"), QStringLiteral("task_id")});
     p.addOption({QStringLiteral("status"), QStringLiteral("回报的 status"), QStringLiteral("status")});
     p.addOption({QStringLiteral("summary"), QStringLiteral("回报的 summary"), QStringLiteral("text")});
-    p.process(app);
+    
+    {
+        const int rc = pts::console::parseCommon(p);
+        if (rc >= 0)
+            return rc;
+    }
 
     bridge::OakridgeConfig cfg;
     QString errStr;

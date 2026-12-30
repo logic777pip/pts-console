@@ -11,6 +11,7 @@
 #include "agent/LlmClient.h"
 #include "agent/SkillLibrary.h"
 #include "core/AppPaths.h"
+#include "core/Console.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -25,7 +26,7 @@ using namespace pts;
 
 namespace {
 
-QTextStream& out() { static QTextStream s(stdout); return s; }
+using pts::console::out;
 
 int g_pass = 0;
 int g_fail = 0;
@@ -252,7 +253,7 @@ int main(int argc, char** argv)
     QCoreApplication app(argc, argv);
 
 #ifdef Q_OS_WIN
-    SetConsoleOutputCP(CP_UTF8);
+    pts::console::initUtf8();
 #endif
 
     out() << "==========================================================" << Qt::endl;

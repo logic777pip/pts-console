@@ -4,6 +4,7 @@
 // 签发后 scope 文件不可在应用内编辑；任何改动都会导致验签失败。
 
 #include "core/Crypto.h"
+#include "core/Console.h"
 #include "core/Scope.h"
 
 #include <QCommandLineParser>
@@ -26,8 +27,8 @@ using namespace pts;
 
 namespace {
 
-QTextStream& out() { static QTextStream s(stdout); return s; }
-QTextStream& err() { static QTextStream s(stderr); return s; }
+using pts::console::out;
+using pts::console::err;
 
 int fail(const QString& msg)
 {
@@ -306,7 +307,7 @@ int main(int argc, char** argv)
 
 #ifdef Q_OS_WIN
     // 同 kernel_selftest：避免中文输出在 GBK 控制台下变成乱码
-    SetConsoleOutputCP(CP_UTF8);
+    pts::console::initUtf8();
 #endif
 
     QCoreApplication::setApplicationName(QStringLiteral("pts-scope-sign"));
@@ -341,7 +342,12 @@ int main(int argc, char** argv)
     p.addOption(optOut);
     p.addOption(optKeyId);
     p.addOption(optVerify);
-    p.process(app);
+    
+    {
+        const int rc = pts::console::parseCommon(p);
+        if (rc >= 0)
+            return rc;
+    }
 
     if (p.isSet(optGenKey))
         return cmdGenerateKey(p.value(optGenKey));
@@ -362,6 +368,6 @@ int main(int argc, char** argv)
         return cmdVerify(p.value(optVerify), p.value(optKey));
     }
 
-    p.showHelp(1);
+    pts::console::printHelp(p, 1);
     return 1;
 }

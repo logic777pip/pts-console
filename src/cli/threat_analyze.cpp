@@ -9,6 +9,7 @@
 // 退出码：0 = 正常完成；1 = 模型有结构问题；2 = 参数或文件错误
 
 #include "core/AppPaths.h"
+#include "core/Console.h"
 #include "threat/FlowAnalyzer.h"
 #include "threat/ThreatModel.h"
 #include "ui/ThreatGraphView.h"
@@ -28,8 +29,8 @@ using namespace pts::threat;
 
 namespace {
 
-QTextStream& out() { static QTextStream s(stdout); return s; }
-QTextStream& err() { static QTextStream s(stderr); return s; }
+using pts::console::out;
+using pts::console::err;
 
 int fail(const QString& msg)
 {
@@ -205,7 +206,7 @@ int main(int argc, char** argv)
     QApplication app(argc, argv);
 
 #ifdef Q_OS_WIN
-    SetConsoleOutputCP(CP_UTF8);
+    pts::console::initUtf8();
 #endif
 
     QCoreApplication::setApplicationName(QStringLiteral("pts-threat"));
@@ -238,10 +239,15 @@ int main(int argc, char** argv)
     p.addOption(optPng);
     p.addOption(optDepth);
     p.addOption(optPaths);
-    p.process(app);
+    
+    {
+        const int rc = pts::console::parseCommon(p);
+        if (rc >= 0)
+            return rc;
+    }
 
     if (!p.isSet(optModel)) {
-        p.showHelp(1);
+        pts::console::printHelp(p, 1);
         return 2;
     }
 

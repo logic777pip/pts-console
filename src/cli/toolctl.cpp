@@ -15,6 +15,7 @@
 // 注意：本工具不执行任何外部命令。--explain 也只是本地解析与范围判定。
 
 #include "core/AppPaths.h"
+#include "core/Console.h"
 #include "core/Kernel.h"
 #include "core/Scope.h"
 #include "tools/CommandParser.h"
@@ -38,8 +39,8 @@ using namespace pts;
 
 namespace {
 
-QTextStream& out() { static QTextStream s(stdout); return s; }
-QTextStream& err() { static QTextStream s(stderr); return s; }
+using pts::console::out;
+using pts::console::err;
 
 int fail(const QString& msg)
 {
@@ -283,7 +284,7 @@ int main(int argc, char** argv)
     QCoreApplication app(argc, argv);
 
 #ifdef Q_OS_WIN
-    SetConsoleOutputCP(CP_UTF8);
+    pts::console::initUtf8();
 #endif
 
     QCoreApplication::setApplicationName(QStringLiteral("pts-toolctl"));
@@ -314,7 +315,12 @@ int main(int argc, char** argv)
     p.addOption(optToolsDir);
     p.addOption(optScope);
     p.addOption(optKey);
-    p.process(app);
+    
+    {
+        const int rc = pts::console::parseCommon(p);
+        if (rc >= 0)
+            return rc;
+    }
 
     // 默认工具目录：可执行文件旁边的 tools/
     AppPaths::initialize();
@@ -329,6 +335,6 @@ int main(int argc, char** argv)
     if (p.isSet(optExplain))
         return cmdExplain(toolsDir, p.value(optExplain), p.value(optScope), p.value(optKey));
 
-    p.showHelp(1);
+    pts::console::printHelp(p, 1);
     return 1;
 }
